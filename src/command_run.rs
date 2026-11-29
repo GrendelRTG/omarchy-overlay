@@ -189,6 +189,8 @@ impl App {
                 }
             }
             "voice-typing" => self.queue_system_action(17),
+            "input-language" => self.queue_system_action(18),
+            "input-language-back" => self.queue_system_action(19),
             "close-all" => {
                 // Omarchy's close-all: every app window on this workspace is asked to close,
                 // as its own X button would, so apps can still ask about unsaved work.

@@ -215,6 +215,9 @@ They are kept unless you run
   with **Shift** for its height, **Alt** for a little and **Ctrl** for a lot, as on
   Omarchy. They take over Windows Magnifier's keys, so **Super + Ctrl + Z** zooms in
   with Magnifier and **Super + Ctrl + Alt + Z** resets the zoom.
+- **Super + I** and **Super + Shift + I** switch to the next or previous keyboard
+  language, as on Omarchy, since Super + Space opens the menu. They replace Windows'
+  Super + I for Settings.
 - **Super + Ctrl + D** opens Display settings, **Super + Ctrl + Alt + T** shows the
   time and **Super + Ctrl + Alt + B** the battery.
 - **Full screen:** **Super + F** puts the focused window over its whole monitor,
@@ -544,6 +547,7 @@ Used in binds.conf and menu.json.
 | `releases-folder` | Show where Omarchy Overlay releases are kept |
 | `volume-up`, `volume-down`, `mute` | Change the volume or mute it |
 | `mic-mute` | Turn the default microphone off or back on |
+| `input-language`, `input-language-back` | Switch to the next or previous keyboard language, as Windows' Super + Space does |
 | `zoom-in`, `zoom-reset` | Zoom in with Windows Magnifier, or close it |
 | `cycle-layout-back` | Cycle the workspace layout backwards |
 | `full-screen` | Put the focused window over its whole monitor, or back |

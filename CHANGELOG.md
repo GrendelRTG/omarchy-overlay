@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added: **Super + I** and **Super + Shift + I** switch to the next or previous
+  keyboard language, as on Omarchy (commands `input-language` and
+  `input-language-back`).
 - Added: **Super + Ctrl + Left / Right** show the previous or next window of a
   group, as on Omarchy. They replace Windows' keys for switching virtual desktops.
   **Super + Alt + mouse wheel** does the same.
