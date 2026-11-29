@@ -5,7 +5,7 @@ Thanks for helping. Bug reports, ideas and pull requests are all welcome.
 - **Bugs and ideas:** open an issue with the bug or feature form. For a bug, the end of
   the log (`%LOCALAPPDATA%\OmarchyOverlay\omarchy-overlay.log`) helps most.
 - **First contribution:** issues labelled
-  [good first issue](https://github.com/matthewjaybarr-png/omarchy-overlay/labels/good%20first%20issue)
+  [good first issue](https://github.com/GrendelRTG/omarchy-overlay/labels/good%20first%20issue)
   are small and self-contained. Comment on one to say you're taking it.
 - **Building and testing:** see [Build and check](README.md#build-and-check). Before you
   open a pull request, run `cargo test` and
