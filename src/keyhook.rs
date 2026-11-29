@@ -13,7 +13,8 @@ use std::sync::{
 
 pub(super) const BIND_MESSAGE: u32 = WM_APP + 70;
 pub(super) const TAP_MESSAGE: u32 = WM_APP + 71;
-/// Super + mouse wheel: wParam is 1 for the next workspace, 0 for the previous one.
+/// Super + mouse wheel: bit 0 of wParam is 1 for the next workspace, 0 for the previous
+/// one; bit 1 is set when Alt is held too, for the next or previous window of a group.
 pub(super) const SCROLL_MESSAGE: u32 = WM_APP + 73;
 /// Super + mouse drag: wParam is one of the DRAG_* values below.
 pub(super) const DRAG_MESSAGE: u32 = WM_APP + 74;
@@ -203,7 +204,8 @@ fn wheel_notches(carry: &mut i32, delta: i32) -> i32 {
     notches
 }
 
-/// Super + wheel switches workspace, as on Omarchy. True swallows the wheel event.
+/// Super + wheel switches workspace and Super + Alt + wheel the window of a group, as on
+/// Omarchy. True swallows the wheel event.
 unsafe fn handle_wheel(delta: i32) -> bool {
     let mut guard = state();
     let Some(s) = guard.as_mut() else {
@@ -216,11 +218,12 @@ unsafe fn handle_wheel(delta: i32) -> bool {
     let first = !s.other;
     s.other = true;
     let notches = wheel_notches(&mut s.wheel, delta);
+    let group = if modifiers() & ALT != 0 { 2 } else { 0 };
     for _ in 0..notches.unsigned_abs() {
         PostMessageW(
             s.owner as HWND,
             SCROLL_MESSAGE,
-            (notches < 0) as usize,
+            group | (notches < 0) as usize,
             s.generation as isize,
         );
     }

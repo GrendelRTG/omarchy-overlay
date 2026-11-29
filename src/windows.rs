@@ -3570,7 +3570,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 check_stick();
                 Some(0)
             }
-            WM_TIMER if w == 4 => {
+            window_motion::FRAME_MESSAGE => {
                 app.motion_tick();
                 Some(0)
             }
@@ -3922,7 +3922,12 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             }
             keyhook::SCROLL_MESSAGE => {
                 if l as usize == app.bind_generation && !app.keys_paused {
-                    let name = if w == 1 { "next-desktop" } else { "previous-desktop" };
+                    let name = match w {
+                        0 => "previous-desktop",
+                        1 => "next-desktop",
+                        2 => "previous-in-group",
+                        _ => "next-in-group",
+                    };
                     if let Ok(command) = crate::commands::parse(name) {
                         app.run_command(&command, false);
                     }
@@ -4091,6 +4096,11 @@ unsafe fn position(hwnd: HWND, target: Rect) {
     if IsIconic(hwnd) != 0 {
         return;
     }
+    place(hwnd, target, frame_insets(hwnd));
+}
+/// The invisible resize border around a window (left, top, right, bottom): SetWindowPos
+/// takes the outer rectangle, the layout the visible one.
+unsafe fn frame_insets(hwnd: HWND) -> (i32, i32, i32, i32) {
     let mut outer: RECT = zeroed();
     let mut visible: RECT = zeroed();
     GetWindowRect(hwnd, &mut outer);
@@ -4113,14 +4123,16 @@ unsafe fn position(hwnd: HWND, target: Rect) {
     // DWM may still report the previous frame immediately after an asynchronous move.
     // Only small, nonnegative frame insets can represent an invisible resize border.
     let limit = (GetDpiForWindow(hwnd).max(96) as i32 * 32 / 96).min(128);
-    let (left, top, right, bottom) = if [left, top, right, bottom]
+    if [left, top, right, bottom]
         .iter()
         .all(|value| (0..=limit).contains(value))
     {
         (left, top, right, bottom)
     } else {
         (0, 0, 0, 0)
-    };
+    }
+}
+unsafe fn place(hwnd: HWND, target: Rect, (left, top, right, bottom): (i32, i32, i32, i32)) {
     if SetWindowPos(
         hwnd,
         null_mut(),

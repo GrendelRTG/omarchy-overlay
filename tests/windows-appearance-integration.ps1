@@ -259,10 +259,12 @@ try {
  # Observe real SetWindowPos transitions, then verify the Windows reduced-motion choice.
  [Desktop]::Motion($true)
  [void][Desktop]::PostMessage($main,0x111,[IntPtr]15,[IntPtr]::Zero)
- $seen=@{};for($i=0;$i -lt 24;$i++){Wait-Desktop 20;$seen[((Bounds $windows[0])-join ',')]=1}
- Check 'Enabled tile animation produces intermediate native window bounds' ($seen.Count -ge 3) ("distinct=$($seen.Count)")
+ # The compositor stand-in (a DWM thumbnail window) carries the glide and the app moves once; windows that refuse it move frame by frame.
+ $seen=@{};$proxySeen=@{};for($i=0;$i -lt 24;$i++){Wait-Desktop 20;$seen[((Bounds $windows[0])-join ',')]=1;$proxy=[Desktop]::ByClass('OmarchyOverlay.MotionProxy');if($proxy -ne [IntPtr]::Zero){$proxySeen[((Bounds $proxy)-join ',')]=1}}
+ Check 'Enabled tile animation produces intermediate window bounds' ([Math]::Max($seen.Count,$proxySeen.Count) -ge 3) ("app=$($seen.Count) proxy=$($proxySeen.Count)")
  $settled=(Bounds $windows[0])-join ',';Wait-Desktop 800
  Check 'Animated layout reaches stable final tile bounds' (((Bounds $windows[0])-join ',') -eq $settled)
+ Check 'No animation stand-in window is left behind' ([Desktop]::ByClass('OmarchyOverlay.MotionProxy') -eq [IntPtr]::Zero)
  [Desktop]::Motion($false)
  [void][Desktop]::PostMessage($main,0x111,[IntPtr]15,[IntPtr]::Zero);Wait-Desktop 70;$reduced=(Bounds $windows[0])-join ',';Wait-Desktop 500
  Check 'Windows reduced-motion preference suppresses the transition' (((Bounds $windows[0])-join ',') -eq $reduced)

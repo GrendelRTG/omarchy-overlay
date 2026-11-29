@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Changed: window animations run in step with the screen's refresh, about twice as
+  many frames as before, and Windows' compositor plays them with a live picture of
+  each window, so a slow app no longer makes the move stutter and redraws only once.
+- Added: **Super + /** and **Super + Alt + /** scale the focused screen one step up
+  or down (Windows' own scale setting), as Omarchy's monitor scaling (commands
+  `scale-up` and `scale-down`).
+- Added: **Super + I** and **Super + Shift + I** switch to the next or previous
+  keyboard language, as on Omarchy (commands `input-language` and
+  `input-language-back`).
+- Added: **Super + Ctrl + Left / Right** show the previous or next window of a
+  group, as on Omarchy. They replace Windows' keys for switching virtual desktops.
+  **Super + Alt + mouse wheel** does the same.
 - Fixed: with the Windows taskbar on auto-hide, the bar's Tray button could fail
   with "Tray control lookup failed"; it now brings the taskbar out to find the
   tray.

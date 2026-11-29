@@ -194,7 +194,8 @@ They are kept unless you run
 - **Groups:** **Super + G** makes the focused window a group, and
   **Super + Alt + arrows** move a window into the group of the tile in that
   direction. A group fills one tile and shows one window at a time:
-  **Super + Alt + Tab** and **Super + Alt + Shift + Tab** switch between them, and
+  **Super + Alt + Tab** and **Super + Alt + Shift + Tab** (or **Super + Ctrl + Left /
+  Right**) switch between them, and
   **Super + Alt + G** takes a window out. The others wait minimized and come back
   on pause, exit or a crash. A window chosen from the taskbar or Alt + Tab takes
   its group's tile. Moving the shown window to another workspace leaves the others
@@ -214,6 +215,9 @@ They are kept unless you run
   with **Shift** for its height, **Alt** for a little and **Ctrl** for a lot, as on
   Omarchy. They take over Windows Magnifier's keys, so **Super + Ctrl + Z** zooms in
   with Magnifier and **Super + Ctrl + Alt + Z** resets the zoom.
+- **Super + I** and **Super + Shift + I** switch to the next or previous keyboard
+  language, as on Omarchy, since Super + Space opens the menu. They replace Windows'
+  Super + I for Settings.
 - **Super + Ctrl + D** opens Display settings, **Super + Ctrl + Alt + T** shows the
   time and **Super + Ctrl + Alt + B** the battery.
 - **Full screen:** **Super + F** puts the focused window over its whole monitor,
@@ -229,12 +233,17 @@ They are kept unless you run
   off-screen and still appear in Alt+Tab and on the taskbar, and choosing one shows
   its workspace. All monitors switch together. Pausing or exiting puts every window
   back.
-- **Super + mouse wheel** goes to the previous or next workspace, as on Omarchy.
+- **Super + mouse wheel** goes to the previous or next workspace, as on Omarchy, and
+  **Super + Alt + mouse wheel** to the previous or next window of a group.
   It works with the Super keys on, not in the **Ctrl+Alt keys only** keymap.
 - **Volume, brightness and more:** binds.conf can use `volume-up`, `volume-down`,
   `mute`, `brightness-up` and `brightness-down` (external monitors that accept
   DDC/CI; laptop screens are not changed), `mic-mute`, `toggle-gaps`, `show-time`
   and `show-battery`.
+- **Super + /** makes everything on the focused screen one scale step larger (125%,
+  150%, ...) and **Super + Alt + /** one step smaller, as Omarchy's monitor scaling.
+  It is Windows' own scale setting (Settings > Display > Scale), so it stays after
+  exit; the step past the largest or smallest says so instead.
 - **Super + left drag** moves the window under the cursor, and **Super + right drag**
   resizes it from the nearest corner, as on Omarchy. Dropping a tiled window on
   another tile swaps the two; a resized tile pushes its neighbours. Both work while
@@ -274,6 +283,9 @@ Out of the box Omarchy Overlay looks like Omarchy on Hyprland:
 - **Background > Apply to** sets a background on one monitor only (counted left to
   right) instead of all of them.
 - **Right-click an app on the bar** to close it.
+- **Appearance > Animations** glides tiles to their new places. Windows' compositor
+  plays the move with a live picture of each window, so the app itself moves and
+  redraws once; windows that refuse this (some admin windows) move frame by frame.
 
 Every Windows setting this changes is recorded first and restored on exit, from
 the recovery menu, and after a crash.
@@ -542,6 +554,8 @@ Used in binds.conf and menu.json.
 | `releases-folder` | Show where Omarchy Overlay releases are kept |
 | `volume-up`, `volume-down`, `mute` | Change the volume or mute it |
 | `mic-mute` | Turn the default microphone off or back on |
+| `scale-up`, `scale-down` | One scale step larger or smaller on the focused screen (Windows' Settings > Display > Scale) |
+| `input-language`, `input-language-back` | Switch to the next or previous keyboard language, as Windows' Super + Space does |
 | `zoom-in`, `zoom-reset` | Zoom in with Windows Magnifier, or close it |
 | `cycle-layout-back` | Cycle the workspace layout backwards |
 | `full-screen` | Put the focused window over its whole monitor, or back |

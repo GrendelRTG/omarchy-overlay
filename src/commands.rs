@@ -33,8 +33,12 @@ pub const BUILTINS: &[(&str, &str)] = &[
     ("hibernate", "Hibernate the PC"),
     ("toggle-laptop-display", "Laptop screen off, or back on"),
     ("toggle-mirror", "Mirror the screens, or extend them again"),
+    ("scale-up", "Larger scale (text and apps) on the focused screen"),
+    ("scale-down", "Smaller scale (text and apps) on the focused screen"),
     ("restart-to-firmware", "Restart into the firmware (BIOS/UEFI) setup (Admin edition)"),
     ("voice-typing", "Windows voice typing (dictation)"),
+    ("input-language", "Switch to the next keyboard language"),
+    ("input-language-back", "Switch to the previous keyboard language"),
     ("close-all", "Close every window on this workspace"),
     ("full-screen-desktop", "Hide the bar and the gaps, or bring them back"),
     ("single-window-square", "Keep a lone window square, or let it fill the screen"),
@@ -441,6 +445,8 @@ impl Command {
                     | "record-screen"
                     | "extract-text"
                     | "voice-typing"
+                    | "input-language"
+                    | "input-language-back"
                     | "move-to-desktop"
             ),
             _ => false,
