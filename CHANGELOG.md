@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added: **Super + Ctrl + Left / Right** show the previous or next window of a
+  group, as on Omarchy. They replace Windows' keys for switching virtual desktops.
+  **Super + Alt + mouse wheel** does the same.
 - Fixed: with the Windows taskbar on auto-hide, the bar's Tray button could fail
   with "Tray control lookup failed"; it now brings the taskbar out to find the
   tray.

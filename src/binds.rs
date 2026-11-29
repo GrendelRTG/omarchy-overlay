@@ -240,6 +240,8 @@ mod tests {
         assert_eq!(find("Super+G"), Some(Command::Builtin("toggle-group")));
         assert_eq!(find("Super+Alt+Left"), Some(Command::Builtin("move-into-group-left")));
         assert_eq!(find("Super+Alt+Shift+Tab"), Some(Command::Builtin("previous-in-group")));
+        assert_eq!(find("Super+Ctrl+Left"), Some(Command::Builtin("previous-in-group")));
+        assert_eq!(find("Super+Ctrl+Right"), Some(Command::Builtin("next-in-group")));
         assert_eq!(find("Super+Alt+Print"), Some(Command::Builtin("record-screen")));
         assert_eq!(find("Super+Ctrl+R"), Some(Command::Menu("reminder".into())));
         assert_eq!(find("Super+Home"), Some(Command::Builtin("restore-width")));
