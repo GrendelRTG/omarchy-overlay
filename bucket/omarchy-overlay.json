@@ -1,10 +1,10 @@
 {
     "version": "0.6.0",
     "description": "Keyboard-first tiling window manager for Windows 11, in the style of Omarchy.",
-    "homepage": "https://github.com/matthewjaybarr-png/omarchy-overlay",
+    "homepage": "https://github.com/GrendelRTG/omarchy-overlay",
     "license": "GPL-3.0-only",
     "notes": "Run 'Omarchy Overlay' from the Start menu. Your config folder is kept across updates.",
-    "url": "https://github.com/matthewjaybarr-png/omarchy-overlay/releases/download/v0.6.0/OmarchyOverlay-0.6.0-standard.zip",
+    "url": "https://github.com/GrendelRTG/omarchy-overlay/releases/download/v0.6.0/OmarchyOverlay-0.6.0-standard.zip",
     "hash": "5be9880044a588b758d0f11b89cddc0dbdf2f3b4119488d99c3b7ada5b168658",
     "shortcuts": [
         [
@@ -15,7 +15,7 @@
     "persist": "config",
     "checkver": "github",
     "autoupdate": {
-        "url": "https://github.com/matthewjaybarr-png/omarchy-overlay/releases/download/v$version/OmarchyOverlay-$version-standard.zip",
+        "url": "https://github.com/GrendelRTG/omarchy-overlay/releases/download/v$version/OmarchyOverlay-$version-standard.zip",
         "hash": {
             "url": "$baseurl/SHA256SUMS.txt"
         }

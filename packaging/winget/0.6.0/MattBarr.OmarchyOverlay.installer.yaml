@@ -8,7 +8,7 @@ NestedInstallerFiles:
 ReleaseDate: 2026-11-26
 Installers:
 - Architecture: x64
-  InstallerUrl: https://github.com/matthewjaybarr-png/omarchy-overlay/releases/download/v0.6.0/OmarchyOverlay-0.6.0-standard.zip
+  InstallerUrl: https://github.com/GrendelRTG/omarchy-overlay/releases/download/v0.6.0/OmarchyOverlay-0.6.0-standard.zip
   InstallerSha256: 5BE9880044A588B758D0F11B89CDDC0DBDF2F3B4119488D99C3B7ADA5B168658
 ManifestType: installer
 ManifestVersion: 1.6.0

@@ -98,14 +98,14 @@ Admin on your own PC when its keys must also work in apps running as administrat
 
 1. Install it in one of three ways. None needs administrator rights.
    - **Scoop:**
-     `scoop bucket add omarchy-overlay https://github.com/matthewjaybarr-png/omarchy-overlay`,
+     `scoop bucket add omarchy-overlay https://github.com/GrendelRTG/omarchy-overlay`,
      then `scoop install omarchy-overlay`. It adds **Omarchy Overlay** to the Start menu
      and keeps your `config` folder across updates.
    - **winget:** `winget install MattBarr.OmarchyOverlay`, then run `omarchy-overlay`
      (from Win + R or a terminal). Until the package is in winget's catalog, use
      Scoop or the zip.
    - **Zip:** download `OmarchyOverlay-<version>-standard.zip` from the
-     [latest release](https://github.com/matthewjaybarr-png/omarchy-overlay/releases/latest)
+     [latest release](https://github.com/GrendelRTG/omarchy-overlay/releases/latest)
      and unzip it anywhere. `SHA256SUMS.txt` on the release page has each zip's
      checksum. (Or build it; see below.)
 2. Run `OmarchyOverlay.exe`. The menu opens at start. The exe is not code-signed yet,
@@ -627,8 +627,8 @@ Bug reports, ideas and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBU
 
 Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
 
-- Committers and reviewers: [the repository's maintainers](https://github.com/matthewjaybarr-png/omarchy-overlay/graphs/contributors)
-- Approvers: [matthewjaybarr-png](https://github.com/matthewjaybarr-png)
+- Committers and reviewers: [the repository's maintainers](https://github.com/GrendelRTG/omarchy-overlay/graphs/contributors)
+- Approvers: [GrendelRTG](https://github.com/GrendelRTG)
 
 Only builds made by this repository's GitHub Actions release workflow from its own source
 are signed. Pull requests from other people are reviewed before they are merged.
