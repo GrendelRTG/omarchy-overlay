@@ -283,6 +283,9 @@ Out of the box Omarchy Overlay looks like Omarchy on Hyprland:
 - **Background > Apply to** sets a background on one monitor only (counted left to
   right) instead of all of them.
 - **Right-click an app on the bar** to close it.
+- **Appearance > Animations** glides tiles to their new places. Windows' compositor
+  plays the move with a live picture of each window, so the app itself moves and
+  redraws once; windows that refuse this (some admin windows) move frame by frame.
 
 Every Windows setting this changes is recorded first and restored on exit, from
 the recovery menu, and after a crash.
