@@ -243,6 +243,8 @@ mod tests {
         assert_eq!(find("Super+Ctrl+Left"), Some(Command::Builtin("previous-in-group")));
         assert_eq!(find("Super+Ctrl+Right"), Some(Command::Builtin("next-in-group")));
         assert_eq!(find("Super+I"), Some(Command::Builtin("input-language")));
+        assert_eq!(find("Super+Slash"), Some(Command::Builtin("scale-up")));
+        assert_eq!(find("Super+Alt+Slash"), Some(Command::Builtin("scale-down")));
         assert_eq!(find("Super+Alt+Print"), Some(Command::Builtin("record-screen")));
         assert_eq!(find("Super+Ctrl+R"), Some(Command::Menu("reminder".into())));
         assert_eq!(find("Super+Home"), Some(Command::Builtin("restore-width")));

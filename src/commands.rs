@@ -33,6 +33,8 @@ pub const BUILTINS: &[(&str, &str)] = &[
     ("hibernate", "Hibernate the PC"),
     ("toggle-laptop-display", "Laptop screen off, or back on"),
     ("toggle-mirror", "Mirror the screens, or extend them again"),
+    ("scale-up", "Larger scale (text and apps) on the focused screen"),
+    ("scale-down", "Smaller scale (text and apps) on the focused screen"),
     ("restart-to-firmware", "Restart into the firmware (BIOS/UEFI) setup (Admin edition)"),
     ("voice-typing", "Windows voice typing (dictation)"),
     ("input-language", "Switch to the next keyboard language"),

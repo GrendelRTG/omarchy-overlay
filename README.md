@@ -240,6 +240,10 @@ They are kept unless you run
   `mute`, `brightness-up` and `brightness-down` (external monitors that accept
   DDC/CI; laptop screens are not changed), `mic-mute`, `toggle-gaps`, `show-time`
   and `show-battery`.
+- **Super + /** makes everything on the focused screen one scale step larger (125%,
+  150%, ...) and **Super + Alt + /** one step smaller, as Omarchy's monitor scaling.
+  It is Windows' own scale setting (Settings > Display > Scale), so it stays after
+  exit; the step past the largest or smallest says so instead.
 - **Super + left drag** moves the window under the cursor, and **Super + right drag**
   resizes it from the nearest corner, as on Omarchy. Dropping a tiled window on
   another tile swaps the two; a resized tile pushes its neighbours. Both work while
@@ -547,6 +551,7 @@ Used in binds.conf and menu.json.
 | `releases-folder` | Show where Omarchy Overlay releases are kept |
 | `volume-up`, `volume-down`, `mute` | Change the volume or mute it |
 | `mic-mute` | Turn the default microphone off or back on |
+| `scale-up`, `scale-down` | One scale step larger or smaller on the focused screen (Windows' Settings > Display > Scale) |
 | `input-language`, `input-language-back` | Switch to the next or previous keyboard language, as Windows' Super + Space does |
 | `zoom-in`, `zoom-reset` | Zoom in with Windows Magnifier, or close it |
 | `cycle-layout-back` | Cycle the workspace layout backwards |

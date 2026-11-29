@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added: **Super + /** and **Super + Alt + /** scale the focused screen one step up
+  or down (Windows' own scale setting), as Omarchy's monitor scaling (commands
+  `scale-up` and `scale-down`).
 - Added: **Super + I** and **Super + Shift + I** switch to the next or previous
   keyboard language, as on Omarchy (commands `input-language` and
   `input-language-back`).

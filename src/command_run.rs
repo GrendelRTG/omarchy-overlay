@@ -183,6 +183,13 @@ impl App {
                     Err(error) => self.show_feedback(&error),
                 }
             }
+            "scale-up" | "scale-down" => {
+                let monitor = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY);
+                match display_topology::step_scale(monitor, name == "scale-up") {
+                    Ok(text) => self.show_feedback(&text),
+                    Err(error) => self.show_feedback(&error),
+                }
+            }
             "hibernate" => {
                 if !SetSuspendState(true, false, false) {
                     self.notice("Windows did not allow hibernate. It may be turned off on this PC (powercfg /hibernate on).");
