@@ -3922,7 +3922,12 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             }
             keyhook::SCROLL_MESSAGE => {
                 if l as usize == app.bind_generation && !app.keys_paused {
-                    let name = if w == 1 { "next-desktop" } else { "previous-desktop" };
+                    let name = match w {
+                        0 => "previous-desktop",
+                        1 => "next-desktop",
+                        2 => "previous-in-group",
+                        _ => "next-in-group",
+                    };
                     if let Ok(command) = crate::commands::parse(name) {
                         app.run_command(&command, false);
                     }

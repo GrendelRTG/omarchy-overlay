@@ -194,7 +194,8 @@ They are kept unless you run
 - **Groups:** **Super + G** makes the focused window a group, and
   **Super + Alt + arrows** move a window into the group of the tile in that
   direction. A group fills one tile and shows one window at a time:
-  **Super + Alt + Tab** and **Super + Alt + Shift + Tab** switch between them, and
+  **Super + Alt + Tab** and **Super + Alt + Shift + Tab** (or **Super + Ctrl + Left /
+  Right**) switch between them, and
   **Super + Alt + G** takes a window out. The others wait minimized and come back
   on pause, exit or a crash. A window chosen from the taskbar or Alt + Tab takes
   its group's tile. Moving the shown window to another workspace leaves the others
@@ -229,7 +230,8 @@ They are kept unless you run
   off-screen and still appear in Alt+Tab and on the taskbar, and choosing one shows
   its workspace. All monitors switch together. Pausing or exiting puts every window
   back.
-- **Super + mouse wheel** goes to the previous or next workspace, as on Omarchy.
+- **Super + mouse wheel** goes to the previous or next workspace, as on Omarchy, and
+  **Super + Alt + mouse wheel** to the previous or next window of a group.
   It works with the Super keys on, not in the **Ctrl+Alt keys only** keymap.
 - **Volume, brightness and more:** binds.conf can use `volume-up`, `volume-down`,
   `mute`, `brightness-up` and `brightness-down` (external monitors that accept

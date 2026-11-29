@@ -198,6 +198,12 @@ function Press([string]$command){
  for($g=1;$g -le 4;$g++){[void][GroupTest]::PostMessage($main,0x8046,[IntPtr]$index,[IntPtr]$g)}
  Wait-Desktop 1200
 }
+# Super + wheel arrives as keyhook::SCROLL_MESSAGE; wParam 2 and 3 are Super + Alt + wheel.
+function Scroll([int]$direction){
+ $main=[Desktop]::MainWindow()
+ for($g=1;$g -le 4;$g++){[void][GroupTest]::PostMessage($main,0x8049,[IntPtr]$direction,[IntPtr]$g)}
+ Wait-Desktop 1200
+}
 function Near($a,$b,[int]$slack=16){for($i=0;$i -lt 4;$i++){if([Math]::Abs($a[$i]-$b[$i]) -gt $slack){return $false}};$true}
 
 try {
@@ -236,6 +242,10 @@ try {
  Check 'The shown window fills the group tile' ([Math]::Abs((Bounds $w0)[0]-$before[0][0]) -le 16) ((Bounds $w0)-join ',')
  Press 'previous-in-group'
  Check 'Previous in group cycles back' ([GroupTest]::IsIconic($w0) -and -not [GroupTest]::IsIconic($w1))
+ Scroll 3
+ Check 'Super + Alt + wheel down shows the next window' ((-not [GroupTest]::IsIconic($w0)) -and [GroupTest]::IsIconic($w1))
+ Scroll 2
+ Check 'Super + Alt + wheel up shows the previous window' ([GroupTest]::IsIconic($w0) -and -not [GroupTest]::IsIconic($w1))
  Wait-Desktop 2000
  Check 'A hidden group member stays hidden across tiling passes' ([GroupTest]::IsIconic($w0))
  [void][Desktop]::SetForegroundWindow($w1);Wait-Desktop 400
