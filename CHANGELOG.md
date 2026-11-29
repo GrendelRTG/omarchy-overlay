@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Changed: window animations run in step with the screen's refresh, about twice as
+  many frames as before, so tiles glide instead of stepping.
 - Added: **Super + /** and **Super + Alt + /** scale the focused screen one step up
   or down (Windows' own scale setting), as Omarchy's monitor scaling (commands
   `scale-up` and `scale-down`).

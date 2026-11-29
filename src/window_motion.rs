@@ -1,7 +1,16 @@
 use super::*;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    OnceLock,
+};
+/// One animation frame: posted by the pacer thread right after Windows composes the screen.
+pub(super) const FRAME_MESSAGE: u32 = WM_APP + 80;
 pub(super) struct Motion {
     tween: crate::motion::Tween,
     started: std::time::Instant,
+    /// The window's invisible border, read once: reading it every frame costs a call into
+    /// the app and DWM, and DWM may still report the previous frame during a move.
+    insets: (i32, i32, i32, i32),
 }
 unsafe fn allowed() -> bool {
     let mut enabled = 0i32;
@@ -12,6 +21,37 @@ unsafe fn allowed() -> bool {
         0,
     ) != 0
         && enabled != 0
+}
+static PACING: AtomicBool = AtomicBool::new(false);
+/// Set while a frame message waits in the queue, so a busy main thread gets one, not a pile.
+static PENDING: AtomicBool = AtomicBool::new(false);
+static PACER: OnceLock<std::thread::Thread> = OnceLock::new();
+/// Frames follow the screen: DwmFlush returns once per composed frame (every 16.7 ms at
+/// 60 Hz), where a 16 ms SetTimer fires on the 15.6 ms system tick, often every 31 ms.
+unsafe fn start_pacing(main: HWND) {
+    PACING.store(true, Ordering::SeqCst);
+    let main = main as isize;
+    PACER
+        .get_or_init(|| {
+            std::thread::spawn(move || loop {
+                if !PACING.load(Ordering::SeqCst) {
+                    std::thread::park();
+                    continue;
+                }
+                if DwmFlush() < 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(16));
+                }
+                if PACING.load(Ordering::SeqCst) && !PENDING.swap(true, Ordering::SeqCst) {
+                    PostMessageW(main as HWND, FRAME_MESSAGE, 0, 0);
+                }
+            })
+            .thread()
+            .clone()
+        })
+        .unpark();
+}
+fn stop_pacing() {
+    PACING.store(false, Ordering::SeqCst);
 }
 impl App {
     pub(super) unsafe fn arrange_window(&mut self, h: HWND, target: Rect) {
@@ -51,6 +91,11 @@ impl App {
         if from == target {
             return;
         }
+        // A window already moving keeps its border; reading it mid-move may be stale.
+        let insets = match self.motions.get(&(h as isize)) {
+            Some(m) => m.insets,
+            None => frame_insets(h),
+        };
         self.motions.insert(
             h as isize,
             Motion {
@@ -60,9 +105,10 @@ impl App {
                     milliseconds: self.config.animation_duration_ms,
                 },
                 started: std::time::Instant::now(),
+                insets,
             },
         );
-        SetTimer(self.main, 4, 16, None);
+        start_pacing(self.main);
     }
     pub(super) unsafe fn finish_motion(&mut self, finish: bool) {
         for (key, motion) in self.motions.drain() {
@@ -70,9 +116,10 @@ impl App {
                 position(key as HWND, motion.tween.to);
             }
         }
-        KillTimer(self.main, 4);
+        stop_pacing();
     }
     pub(super) unsafe fn motion_tick(&mut self) {
+        PENDING.store(false, Ordering::SeqCst);
         let mut info: GUITHREADINFO = zeroed();
         info.cbSize = size_of::<GUITHREADINFO>() as u32;
         if !self.config.animations
@@ -93,11 +140,11 @@ impl App {
                 return false;
             }
             let elapsed = m.started.elapsed().as_millis().min(u128::from(u32::MAX)) as u32;
-            position(h, m.tween.at(elapsed));
+            place(h, m.tween.at(elapsed), m.insets);
             elapsed < m.tween.milliseconds
         });
         if self.motions.is_empty() {
-            KillTimer(self.main, 4);
+            stop_pacing();
         }
     }
 }
