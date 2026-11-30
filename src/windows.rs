@@ -7,6 +7,8 @@ mod app_rules_ui;
 mod appearance_effects;
 #[path = "vscode_effects.rs"]
 mod vscode_effects;
+#[path = "shell_effects.rs"]
+mod shell_effects;
 #[path = "obsidian_effects.rs"]
 mod obsidian_effects;
 #[path = "browser_policy.rs"]
@@ -632,6 +634,8 @@ unsafe fn install_locked(
         };
     }
     let mut errors = recovery::recover(directory).errors;
+    // The PowerShell setup outlives exit by design, but not the app itself.
+    errors.extend(shell_effects::restore(directory).err());
     errors.extend(crate::install::remove(remove_settings.then_some(directory)));
     drop(lock);
     // The installed copy's recovery guard can outlive it by a moment.

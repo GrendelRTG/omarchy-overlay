@@ -178,6 +178,7 @@ pub const PAGES: &[(&str, &str)] = &[
     ("version", "Omarchy Overlay version"),
     ("terminal-colors", "Windows Terminal colors"),
     ("vscode-colors", "VS Code colors"),
+    ("shell", "PowerShell setup"),
     ("obsidian-colors", "Obsidian colors"),
     ("browser-colors", "Browser colors"),
     ("lock-screen", "Lock screen picture"),

@@ -923,6 +923,20 @@ impl App {
                     info("It follows every theme change. Put back, exit and a crash restore the theme you had, unless you picked another one since."),
                 ]
             }
+            "shell" => {
+                let pwsh = shell_effects::pwsh();
+                vec![
+                    Row::new(PLUS, "Install PowerShell 7 and the tools", Act::Choose("shell", "install".into()))
+                        .detail("winget"),
+                    Row::new(BRUSH, "Use Omarchy's setup in PowerShell 7", Act::Choose("shell", "apply".into()))
+                        .checked(shell_effects::applied()),
+                    Row::new(WINDOW, "Open PowerShell 7", Act::Choose("shell", "open".into()))
+                        .detail(if pwsh.is_some() { "installed" } else { "not installed" }),
+                    Row::new(UNDO, "Remove the setup", Act::Choose("shell", "restore".into())),
+                    info(format!("As in Omarchy: the starship prompt, zoxide behind cd, eza for ls, lsa, lt and lta, fzf as ff with a bat preview, and the .. and git shortcuts. Install opens a console that runs winget for {}.", shell_effects::PACKAGES.join(", "))),
+                    info("Use adds one line to your PowerShell 7 profile (Documents\\PowerShell\\profile.ps1); Remove takes it out. Tools that are not installed are skipped. For the prompt's icons, also add the themed profile in Windows Terminal colors: it has a Nerd Font and starts PowerShell 7."),
+                ]
+            }
             "terminal-colors" => {
                 let applied = appearance_effects::terminal_applied(&self.directory);
                 vec![
@@ -1680,6 +1694,7 @@ impl App {
             Row::new(IMAGE, "Background", Act::Open(Level::Page("background"))),
             Row::new(BRUSH, "Windows Terminal colors", Act::Run(Command::Page("terminal-colors"))),
             Row::new(BRUSH, "VS Code colors", Act::Run(Command::Page("vscode-colors"))),
+            Row::new(WINDOW, "PowerShell setup (Omarchy's prompt and tools)", Act::Run(Command::Page("shell"))),
             Row::new(BRUSH, "Obsidian colors", Act::Run(Command::Page("obsidian-colors"))),
             Row::new(BRUSH, "Browser colors (Admin edition)", Act::Run(Command::Page("browser-colors"))),
             Row::new(IMAGE, "Lock screen", Act::Run(Command::Page("lock-screen"))),
@@ -2790,6 +2805,29 @@ impl App {
                     Ok(text) => text.to_string(),
                     Err(error) => error,
                 });
+                true
+            }
+            "shell" => {
+                let result = match value {
+                    "install" => {
+                        if shell_effects::install() {
+                            overlay::hide();
+                            return false;
+                        }
+                        Err("The installer console could not open.".to_string())
+                    }
+                    "open" => {
+                        if shell_effects::open(&self.directory) {
+                            overlay::hide();
+                            return false;
+                        }
+                        Err("PowerShell 7 is not installed. Use Install first.".to_string())
+                    }
+                    "apply" => shell_effects::apply(&self.directory)
+                        .map(|()| "Done. Open a new PowerShell 7 window to see it.".to_string()),
+                    _ => shell_effects::restore(&self.directory).map(|()| "Removed. New PowerShell windows start plain.".to_string()),
+                };
+                overlay::message(&result.unwrap_or_else(|e| e));
                 true
             }
             "terminal-colors" => {

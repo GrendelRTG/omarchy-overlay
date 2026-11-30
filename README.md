@@ -84,6 +84,8 @@ Admin on your own PC when its keys must also work in apps running as administrat
   dark mode, selection colors, wallpaper), Windows Terminal, VS Code and Obsidian,
   with one font throughout, Mica and Acrylic materials and Omarchy's opaque,
   transparent and glassy modes. Everything it changes is put back on exit.
+- **PowerShell setup:** Omarchy's prompt, tools and aliases in PowerShell 7,
+  installed with winget.
 - **Omarchy's utilities:** a color picker, an on-screen card for volume and
   brightness, reminders that survive a restart, an idle screensaver and lock.
 - **Admin edition extras:** keys and theme colors over apps running as
@@ -360,6 +362,18 @@ which is added as a local **Omarchy Overlay** theme and selected. Only the
 `workbench.colorTheme` line in settings.json changes. It follows every theme change.
 **Put back**, exit and a crash restore the theme you had, unless you chose another
 one in VS Code since.
+
+### PowerShell setup
+
+**Appearance > PowerShell setup** brings Omarchy's terminal setup to PowerShell 7:
+the starship prompt, zoxide, eza, fzf and bat, with Omarchy's aliases (`ls`, `lt`,
+`ff`, `..`, `g`) and a `cd` that jumps to folders you use often.
+**Install PowerShell 7 and the tools** installs them with winget for your account
+only, so no administrator is needed. **Use Omarchy's setup** adds one line to your
+PowerShell 7 profile (`Documents\PowerShell\profile.ps1`); **Remove the setup**
+and uninstalling take it out again, and the tools stay installed. For the prompt's
+icons, also add the themed profile in **Windows Terminal colors**: it has a Nerd
+Font and starts PowerShell 7.
 
 ### Windows that always float
 
