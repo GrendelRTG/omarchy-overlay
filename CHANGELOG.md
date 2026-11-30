@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Added: **Appearance > PowerShell setup** installs PowerShell 7, starship,
+  zoxide, eza, fzf and bat with winget (no administrator needed) and adds
+  Omarchy's prompt and aliases to PowerShell 7 with one profile line that
+  Remove takes out. The themed Windows Terminal profile now starts PowerShell 7
+  when it is installed.
 - Fixed: with the Windows taskbar on auto-hide, the bar's Tray button could fail
   with "Tray control lookup failed"; it now brings the taskbar out to find the
   tray.

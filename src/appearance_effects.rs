@@ -199,7 +199,7 @@ pub(super) fn apply_terminal(directory: &Path, theme_name: &str, font: &str) -> 
     let colors = crate::theme_files::resolve(theme_name)
         .map(|t| t.colors)
         .unwrap_or_default();
-    let fragment = crate::appearance_profiles::terminal_fragment(
+    let mut fragment = crate::appearance_profiles::terminal_fragment(
         theme_name,
         &color(palette.background),
         &color(palette.text),
@@ -207,6 +207,10 @@ pub(super) fn apply_terminal(directory: &Path, theme_name: &str, font: &str) -> 
         &colors,
         Some(crate::font_names::terminal_face(font)).filter(|face| unsafe { fonts::in_windows(face) }).as_deref(),
     );
+    // PowerShell 7 when installed, so the profile gets the PowerShell setup page's prompt.
+    if let Some(pwsh) = shell_effects::pwsh() {
+        fragment["profiles"][0]["commandline"] = serde_json::json!(pwsh.to_string_lossy());
+    }
     let next = serde_json::to_string_pretty(&fragment).map_err(|e| e.to_string())?;
     let mut acceptable = current.into_iter().collect::<Vec<_>>();
     acceptable.push(next);

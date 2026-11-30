@@ -55,6 +55,8 @@ mod rules;
 #[cfg(any(windows, test))]
 mod scrolling;
 #[cfg(any(windows, test))]
+mod shell_profile;
+#[cfg(any(windows, test))]
 mod shortcuts;
 #[cfg(any(windows, test))]
 mod splits;
