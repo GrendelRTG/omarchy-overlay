@@ -27,6 +27,8 @@ mod effects_gate;
 #[cfg(any(windows, test))]
 mod frame_colors;
 #[cfg(any(windows, test))]
+mod font_files;
+#[cfg(any(windows, test))]
 mod font_names;
 #[cfg(any(windows, test))]
 mod install;
@@ -41,7 +43,15 @@ mod material;
 #[cfg(any(windows, test))]
 mod menu_model;
 #[cfg(any(windows, test))]
+mod shell_value;
+#[cfg(any(windows, test))]
+mod shell_request;
+#[cfg(any(windows, test))]
+mod shell_wallpaper;
+#[cfg(any(windows, test))]
 mod motion;
+#[cfg(any(windows, test))]
+mod notifications;
 #[cfg(any(windows, test))]
 mod omarchy_themes;
 #[cfg(any(windows, test))]
@@ -60,6 +70,8 @@ mod shortcuts;
 mod splits;
 #[cfg(any(windows, test))]
 mod theme_files;
+#[cfg(any(windows, test))]
+mod tray_list;
 #[cfg(any(windows, test))]
 mod tray_match;
 #[cfg(any(windows, test))]

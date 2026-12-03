@@ -1,6 +1,6 @@
-//! An elevated (Admin) instance starts apps with Explorer's normal token, not its own:
+//! An elevated (Admin) instance starts apps with the shell's normal token, not its own:
 //! it runs `OmarchyOverlay.exe --shell-open <path> <arguments> <directory>` as a child of
-//! Explorer, and that helper opens the item and exits.
+//! the shell (Explorer, or OmarchyShell.exe in shell mode), and that helper opens the item and exits.
 use std::path::{Path, PathBuf};
 
 const FLAG: &str = "--shell-open";

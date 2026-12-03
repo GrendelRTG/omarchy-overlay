@@ -21,7 +21,7 @@ pub(super) unsafe fn apply_monitor_wallpaper(
     if !path.is_file() {
         return Err("Choose an existing wallpaper image on this PC.".into());
     }
-    let monitors = native_status::wallpaper_monitors().map_err(|e| e.message())?;
+    let monitors = wallpaper_monitors()?;
     let (id, _) = monitors.get(index).ok_or("That monitor is not connected.")?;
     let record = directory.join(MONITORS);
     if !record.exists() {
@@ -34,7 +34,53 @@ pub(super) unsafe fn apply_monitor_wallpaper(
             .collect();
         write_json_atomic(&record, &originals)?;
     }
-    native_status::set_monitor_wallpaper(id, &path.to_string_lossy()).map_err(|e| e.message())
+    set_monitor_wallpaper(id, &path.to_string_lossy())
+}
+/// The host's data folder, which the shell host also reads (see `shell_wallpaper`).
+fn shell_folder() -> PathBuf {
+    data_directory().with_file_name("OmarchyShell")
+}
+/// Tells the shell host's desktop window to redraw; nothing happens when it is not running.
+unsafe fn shell_wallpaper_changed() {
+    let window = GetShellWindow();
+    if !window.is_null() {
+        PostMessageW(window, RegisterWindowMessageW(wide(crate::shell_wallpaper::CHANGED).as_ptr()), 0, 0);
+    }
+}
+/// Each monitor's id and current picture, left to right and then top to bottom. Under
+/// Explorer the id is Windows' monitor device path; in shell mode, with no Explorer to ask,
+/// it is the monitor's device name (`\\.\DISPLAY1`), which is also what the host's map is keyed by.
+pub(super) unsafe fn wallpaper_monitors() -> Result<Vec<(String, String)>, String> {
+    if !crate::binds::shell_mode() {
+        return native_status::wallpaper_monitors().map_err(|e| e.message());
+    }
+    let pictures = crate::shell_wallpaper::parse(&fs::read_to_string(shell_folder().join(crate::shell_wallpaper::FILE)).unwrap_or_default());
+    let windows_picture = wallpaper().unwrap_or_default();
+    let mut found = vec![];
+    for display in settings::displays() {
+        let mut info: MONITORINFO = zeroed();
+        info.cbSize = size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(display.monitor, &mut info) == 0 {
+            continue;
+        }
+        let current = pictures.get(&display.device).cloned().unwrap_or_else(|| windows_picture.clone());
+        found.push(((info.rcMonitor.left, info.rcMonitor.top), display.device, current));
+    }
+    found.sort();
+    Ok(found.into_iter().map(|(_, id, current)| (id, current)).collect())
+}
+unsafe fn set_monitor_wallpaper(id: &str, path: &str) -> Result<(), String> {
+    if !crate::binds::shell_mode() {
+        return native_status::set_monitor_wallpaper(id, path).map_err(|e| e.message());
+    }
+    let folder = shell_folder();
+    let file = folder.join(crate::shell_wallpaper::FILE);
+    let mut pictures = crate::shell_wallpaper::parse(&fs::read_to_string(&file).unwrap_or_default());
+    pictures.insert(id.to_string(), path.to_string());
+    fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    write_json_atomic(&file, &pictures)?;
+    shell_wallpaper_changed();
+    Ok(())
 }
 unsafe fn restore_monitor_wallpapers(directory: &Path) -> Result<(), String> {
     let record = directory.join(MONITORS);
@@ -51,7 +97,7 @@ unsafe fn restore_monitor_wallpapers(directory: &Path) -> Result<(), String> {
         // picture; save and restore the colour too if that mix ever matters.
         if !path.is_empty() {
             // An unplugged monitor cannot be set; Windows keeps its old picture for it anyway.
-            let _ = native_status::set_monitor_wallpaper(id, path);
+            let _ = set_monitor_wallpaper(id, path);
         }
     }
     fs::remove_file(&record).map_err(|e| e.to_string())?;
@@ -82,14 +128,22 @@ unsafe fn wallpaper() -> Result<String, String> {
     Ok(String::from_utf16_lossy(&buffer[..n]))
 }
 unsafe fn set_wallpaper(path: &str) -> Result<(), String> {
+    // In shell mode a theme's all-monitor picture must show everywhere, so drop the host's per-monitor map.
+    let shell = crate::binds::shell_mode();
+    if shell {
+        let _ = fs::remove_file(shell_folder().join(crate::shell_wallpaper::FILE));
+    }
     let mut path = wide(path);
-    if SystemParametersInfoW(
+    let set = SystemParametersInfoW(
         SPI_SETDESKWALLPAPER,
         0,
         path.as_mut_ptr().cast(),
         SPIF_SENDCHANGE,
-    ) == 0
-    {
+    );
+    if shell {
+        shell_wallpaper_changed();
+    }
+    if set == 0 {
         return Err("Windows did not allow the wallpaper change.".into());
     }
     Ok(())

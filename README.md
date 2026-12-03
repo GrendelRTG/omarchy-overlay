@@ -91,6 +91,8 @@ Admin on your own PC when its keys must also work in apps running as administrat
   into BIOS/UEFI.
 - **Runs from a flash drive:** the Standard edition needs no install, so it can
   run from a USB stick and take your settings with it. See below.
+- **Shell mode (experimental):** an option that replaces Explorer at sign-in. See
+  Shell mode below.
 - **Recovery:** if the program exits or crashes, it restores the taskbar,
   window positions and transparency. `RECOVER.cmd` does the same by hand.
 
@@ -113,6 +115,16 @@ Admin on your own PC when its keys must also work in apps running as administrat
    If Smart App Control is on, Windows blocks it with no way to run it anyway. The
    only fix is to turn Smart App Control off in **Windows Security > App & browser
    control**, which on most PCs can't be turned back on without reinstalling Windows.
+   Microsoft Defender can also stop the Admin edition's `INSTALL.cmd --shell` with
+   `Behavior:Win32/Persistence.A!ml`, because that option writes the per-user
+   Winlogon Shell value (see Shell mode below), which malware does too. The menu
+   toggle can't stand in for it: the Admin edition's overlay runs as administrator, so
+   the toggle refuses to turn shell mode on. Restore the exe in **Windows Security >
+   Virus & threat protection > Protection history** (**Restore** if it was quarantined,
+   **Allow on device** if it was blocked), or unzip the download again, then run
+   `INSTALL.cmd --shell` again. If Defender flags the restored exe again, add an
+   exclusion for its folder in **Virus & threat protection settings > Manage settings >
+   Exclusions**.
 3. Press **Super + Space** for the menu, **Super + Alt + Space** for the app grid,
    **Super + K** for every keybind and **Super + Escape** for the System menu.
 4. To give every key back to Windows, choose **Trigger > Toggle > Pause Omarchy Overlay keys**.
@@ -378,6 +390,64 @@ web app), **Super + Shift + Y** YouTube, **Super + Shift + P** Google Photos,
 window is open, Omarchy Overlay starts the app from Chrome's **Chrome Apps** Start-menu
 folder; if that shortcut is missing it offers to open the site. To make the app:
 open the site in Chrome, then **⋮ > Cast, save and share > Install page as app**.
+
+## Shell mode (experimental)
+
+Shell mode replaces Explorer. Windows normally starts `explorer.exe` at sign-in, and
+that draws the taskbar, Start menu and desktop. In shell mode Windows starts
+`OmarchyShell.exe` instead. It starts the overlay, draws the desktop wallpaper, and
+gives the overlay's bar the screen edge, the tray and the notifications. There is no
+Explorer taskbar to hide, and sign-in is about 5 seconds quicker in the test VM.
+
+It is off by default, and it only changes your own account.
+
+![Settings open in shell mode: the overlay's bar on top, no Explorer taskbar](docs/screenshots/shell-settings.png)
+
+**Turning it on and off**
+
+- From the menu: **Trigger > Toggle > Shell mode**. It asks, then offers to sign you
+  out. The change takes effect at your next sign-in.
+- Admin edition: `INSTALL.cmd --shell`. This is its only way to turn shell mode on: its
+  overlay runs as administrator, so the menu refuses. If Defender stops the installer,
+  restore the exe and run it again (see Getting started).
+- Use the same menu row to go back. Uninstalling also turns it off.
+- It refuses when the overlay runs as administrator (it must not write your account's
+  settings from an elevated process), when `OmarchyShell.exe` is missing or its folder's
+  path has a comma, and when the Shell value is already set to some other program (or
+  lists more than one). Keep the install folder where it is:
+  Windows starts `OmarchyShell.exe` from there.
+
+**Settings and Store apps**
+
+Settings and Store apps need Explorer to open. Settings and Calculator were tested;
+other Store apps work the same way. When you open one,
+the shell starts Explorer for you. Explorer stays the shell while the app is open, and
+ends about 1 second after the last one closes. Then the overlay's desktop is back.
+
+What you will see, measured in a virtual machine:
+
+- Settings opens about 3 seconds after you ask.
+- The screen goes black for about 1 second when Explorer starts and for under 1 second
+  when it ends.
+- Explorer's own taskbar can show while it is the shell.
+- Leave Settings open and you are running Explorer. Close it to get the overlay's
+  desktop back.
+
+Windows Terminal, File Explorer windows and classic Control Panel pages open directly,
+with no visit. A File Explorer window you already have open stays open.
+
+**If the screen stays black**
+
+Windows cannot start the shell, or it was turned on by mistake. Nothing is lost.
+
+1. Press **Ctrl + Alt + Del** and choose **Task Manager**
+   (or **Ctrl + Shift + Esc**).
+2. Choose **Run new task**, type `explorer.exe` and press Enter. Your desktop comes back.
+3. Run `RECOVER.cmd` from the install folder
+   (`%ProgramFiles%\OmarchyOverlay` or where you unzipped it). It turns shell mode off,
+   so Windows starts Explorer at your next sign-in.
+
+Also see `docs/shell/findings.md` for what was tested and what is still open.
 
 ## Config files
 

@@ -128,12 +128,64 @@ impl App {
                 c.theme = name.clone();
                 self.commit(c);
             }
+            // Without Explorer the Settings Fonts page cannot install a font.
+            Command::Settings(page) if page == "fonts" && crate::binds::shell_mode() => self.install_font_picker(),
             Command::Settings(page) => {
                 shell(Path::new(&format!("ms-settings:{page}")), "");
             }
             Command::App(role) => self.open_app(role),
             Command::WebApp(name) => self.open_webapp(name, confirmed),
             Command::Launch { program, arguments } => self.launch_from_config(program, arguments),
+        }
+    }
+
+    /// Shell mode's font install: pick files, copy and register them, say what happened.
+    unsafe fn install_font_picker(&mut self) {
+        match font_install::pick(self.main) {
+            Ok(Some(files)) => {
+                let (installed, skipped) = font_install::install_user_fonts(&files);
+                self.notice(&crate::font_files::summary(&installed, &skipped));
+            }
+            Ok(None) => {}
+            Err(error) => self.notice(&error),
+        }
+    }
+
+    /// Menu > Toggle > Shell mode: sets or clears the per-user shell value, then offers to sign out.
+    unsafe fn toggle_shell(&mut self) {
+        use crate::shell_value::{self, ShellValue};
+        let ask = |this: &Self, text: &str| {
+            MessageBoxW(this.main, wide(text).as_ptr(), wide(NAME).as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES
+        };
+        let state = shell_value::state();
+        let changed = match state {
+            ShellValue::Ours => {
+                if !ask(self, "Go back to Explorer as your Windows shell? It takes effect at your next sign-in.") {
+                    return;
+                }
+                match shell_value::clear() {
+                    Ok(true) => Ok(()),
+                    Ok(false) => Err(shell_value::not_cleared(&shell_value::state())),
+                    Err(error) => Err(error),
+                }
+            }
+            _ => {
+                let folder = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)).unwrap_or_default();
+                let host = folder.join("OmarchyShell.exe");
+                if let Some(refusal) = shell_value::enable_refusal(&state, host.exists(), crate::launch_unelevated::process_elevated()) {
+                    self.notice(&refusal);
+                    return;
+                }
+                if !ask(self, &format!("Use Omarchy Overlay as your Windows shell? From your next sign-in, Explorer's taskbar, Start menu and desktop don't load. Explorer starts while Settings or a Store app is open and ends when they close. Windows starts OmarchyShell.exe from {}, so keep that folder where it is. To undo, turn this off here or run RECOVER.cmd.", folder.display())) {
+                    return;
+                }
+                shell_value::enable(&host)
+            }
+        };
+        match changed {
+            Ok(()) if ask(self, "Sign out now?") => self.run_builtin("sign-out"),
+            Ok(()) => {}
+            Err(error) => self.notice(&error),
         }
     }
 
@@ -244,6 +296,7 @@ impl App {
                     self.notice("Windows did not allow sleep. Use Start → Power → Sleep.");
                 }
             }
+            "toggle-shell" => self.toggle_shell(),
             "sign-out" => {
                 if ExitWindowsEx(EWX_LOGOFF, 0) == 0 {
                     self.notice("Windows did not allow sign-out. Use Start → your name → Sign out.");
@@ -282,7 +335,7 @@ impl App {
                 }
             }
             "task-view" => self.queue_system_action(6),
-            "notifications" => self.queue_system_action(4),
+            "notifications" => self.open_notifications(),
             "quick-settings" => self.queue_system_action(3),
             "clipboard" => self.queue_system_action(0),
             "emoji" => self.queue_system_action(5),
@@ -475,6 +528,11 @@ impl App {
                     self.show_feedback("The top bar is back to its defaults.");
                 }
             }
+            // Not unit-tested: the routing is one shell_mode() check around Windows calls.
+            "install-font" if crate::binds::shell_mode() => self.install_font_picker(),
+            "install-font" => {
+                shell(Path::new("ms-settings:fonts"), "");
+            }
             "reset-settings" => match self.reset_settings() {
                 Ok(()) => self.show_feedback(
                     "All settings are back to their defaults. A backup is in profile-backup.json.",
@@ -524,6 +582,10 @@ impl App {
     }
 
     /// Starts a new copy of Omarchy Overlay that waits for this one to restore and exit.
+    /// The exit code after starting a new copy, so the shell host waits for it instead of
+    /// handing the desktop to Explorer: `RESTARTING` in src/shell_host/supervisor.rs.
+    pub(super) const RESTART_EXIT_CODE: i32 = 10;
+
     unsafe fn restart_overlay(&mut self) {
         let Ok(exe) = std::env::current_exe() else {
             self.notice("Omarchy Overlay could not find its own program file.");
@@ -541,6 +603,7 @@ impl App {
         }
         // Direct, not shell_in: an elevated install must restart elevated, not as a user app.
         if shell_direct(&exe, &arguments, exe.parent()) {
+            super::EXIT_REASON.store(4, std::sync::atomic::Ordering::Relaxed);
             PostQuitMessage(0);
         } else {
             self.notice("Omarchy Overlay could not start a new copy of itself.");

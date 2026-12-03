@@ -63,6 +63,8 @@ mod module_settings;
 mod brightness;
 #[path = "native_status.rs"]
 mod native_status;
+#[path = "notification_card.rs"]
+mod notification_card;
 #[path = "omarchy_keys.rs"]
 mod omarchy_keys;
 #[path = "opacity.rs"]
@@ -99,6 +101,8 @@ mod dock_ui;
 mod dock_runtime;
 #[path = "settings.rs"]
 mod settings;
+#[path = "shell_tray.rs"]
+mod shell_tray;
 #[path = "shortcuts_ui.rs"]
 mod shortcuts_ui;
 #[path = "taskbar_visibility.rs"]
@@ -141,7 +145,7 @@ use windows_sys::Win32::{
     Foundation::*,
     Graphics::{Dwm::*, Gdi::*},
     Security::*,
-    System::{LibraryLoader::*, Threading::*},
+    System::{DataExchange::COPYDATASTRUCT, LibraryLoader::*, Threading::*},
     UI::{Controls::*, HiDpi::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
 };
 
@@ -161,7 +165,8 @@ const TBM_GETPOS: u32 = WM_USER;
 const SS_PATHELLIPSIS: u32 = 0x8000;
 /// Why Omarchy Overlay is exiting: 0 normal, 1 "Exit before removing the stick", 2 the drive
 /// holding OmarchyOverlay.exe went away (0.18 note item 5), 3 the drive is still there but
-/// OmarchyOverlay.exe is gone (deleted, moved, or removed by security software; 0.19).
+/// OmarchyOverlay.exe is gone (deleted, moved, or removed by security software; 0.19), 4 the
+/// menu's Restart started a new copy.
 static EXIT_REASON: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 /// Consecutive checks that found OmarchyOverlay.exe missing.
 static EXE_MISSING: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
@@ -451,6 +456,10 @@ struct App {
     bind_generation: usize,
     /// The saved profile last applied or saved from the menu.
     last_profile: Option<String>,
+    /// Shell mode: updates from the notification thread.
+    notifications: Option<std::sync::mpsc::Receiver<crate::notifications::Update>>,
+    /// Shell mode: every toast in Windows' history, newest first.
+    toasts: Vec<crate::notifications::Toast>,
 }
 struct Route {
     pid: u32,
@@ -503,8 +512,13 @@ unsafe fn close_running() -> bool {
     closed
 }
 
-/// `--install [--user DOMAIN\name] [--yes] [--quiet]` and
+/// `--install [--user DOMAIN\name] [--yes] [--quiet] [--shell]` and
 /// `--uninstall [--remove-settings] [--quiet]` (Admin edition).
+/// `--shell` also makes OmarchyShell.exe the Windows shell from the next sign-in. The
+/// elevated copy never sets it (that would write the administrator's account), so the
+/// unelevated copy does, after the install; started elevated, it says so and skips it.
+/// `--uninstall` clears the value in the unelevated copy first, so the files are never
+/// removed while the shell setting still points at them.
 /// `--quiet` shows no message boxes (and answers yes); the exit code says how it went:
 /// 0 done, 1 failed, 2 cancelled or the administrator prompt was refused.
 unsafe fn install_command(arguments: &[String], directory: &Path) -> i32 {
@@ -543,7 +557,20 @@ unsafe fn install_command(arguments: &[String], directory: &Path) -> i32 {
             }
         }
     }
+    let shell = installing && has("--shell");
+    // Set by the unelevated copy after it turned shell mode off, so the elevated copy's
+    // messages stay true.
+    let mut shell_off = has("--shell-off");
     if !crate::launch_unelevated::process_elevated() {
+        if !installing {
+            match crate::shell_value::clear() {
+                Ok(cleared) => shell_off = cleared,
+                Err(error) => {
+                    say(&format!("The Windows shell setting could not be cleared, so nothing was removed. {error}"));
+                    return 1;
+                }
+            }
+        }
         // The task must run as the signed-in user, so pass that name to the elevated copy.
         let mut relaunch = if installing {
             format!("--install --yes --user {}", crate::launch_unelevated::quote(&user))
@@ -555,15 +582,36 @@ unsafe fn install_command(arguments: &[String], directory: &Path) -> i32 {
         if quiet {
             relaunch.push_str(" --quiet");
         }
+        if shell_off {
+            relaunch.push_str(" --shell-off");
+        }
         return match crate::install::elevate(&relaunch) {
-            Some(code) => code as i32,
+            Some(code) => {
+                if shell && code == 0 {
+                    let host = crate::install::install_dir().join("OmarchyShell.exe");
+                    let refusal = crate::shell_value::enable_refusal(&crate::shell_value::state(), host.exists(), false);
+                    match refusal.map_or_else(|| crate::shell_value::enable(&host), Err) {
+                        Ok(()) => say("Shell mode is on. It starts at your next sign-in."),
+                        Err(text) => say(&text),
+                    }
+                }
+                code as i32
+            }
             None => {
                 if !quiet {
-                    message("Omarchy Overlay needs administrator rights to install or uninstall. Nothing was changed.");
+                    message(&format!(
+                        "Omarchy Overlay needs administrator rights to install or uninstall. {}",
+                        crate::install_files::unchanged_note(shell_off)
+                    ));
                 }
                 2
             }
         };
+    }
+    if shell {
+        // host_exists is true: this runs before the install, and the elevated reason is the one to give.
+        let why = crate::shell_value::enable_refusal(&crate::shell_value::state(), true, true);
+        say(&format!("Shell mode was not turned on. {}", why.unwrap_or_default()));
     }
     // One installer at a time, across every signed-in user.
     let installer = CreateMutexW(null(), 1, wide("Global\\OmarchyOverlay.Installer").as_ptr());
@@ -574,7 +622,7 @@ unsafe fn install_command(arguments: &[String], directory: &Path) -> i32 {
         say("Another Omarchy Overlay install or uninstall is running. Try again when it has finished.");
         return 1;
     }
-    let result = install_locked(installing, &plan, &user, remove_settings, directory, &say);
+    let result = install_locked(installing, &plan, &user, remove_settings, shell_off, directory, &say);
     ReleaseMutex(installer);
     CloseHandle(installer);
     result
@@ -585,6 +633,7 @@ unsafe fn install_locked(
     plan: &crate::install_files::Plan,
     user: &str,
     remove_settings: bool,
+    shell_off: bool,
     directory: &Path,
     say: &dyn Fn(&str),
 ) -> i32 {
@@ -594,7 +643,7 @@ unsafe fn install_locked(
         env!("CARGO_PKG_VERSION")
     ));
     if !close_running() {
-        say("Omarchy Overlay did not exit. Close it and try again. Nothing was changed.");
+        say(&format!("Omarchy Overlay did not exit. Close it and try again. {}", crate::install_files::unchanged_note(shell_off)));
         return 1;
     }
     let lock = match recovery::Lock::acquire() {
@@ -631,17 +680,15 @@ unsafe fn install_locked(
             }
         };
     }
-    let mut errors = recovery::recover(directory).errors;
+    let mut errors = recovery::recover(directory, false).errors;
     errors.extend(crate::install::remove(remove_settings.then_some(directory)));
     drop(lock);
     // The installed copy's recovery guard can outlive it by a moment.
     crate::install::wait_for_programs_in(&crate::install::install_dir(), 10_000);
-    say(&if errors.is_empty() {
-        "Omarchy Overlay is uninstalled and the desktop is restored.".to_string()
-    } else {
-        format!("Uninstall finished with problems:\r\n{}", errors.join("\r\n"))
-    });
-    crate::install::remove_folder_after_exit();
+    let left_for_restart = crate::install::remove_folder_now();
+    say(&crate::install::uninstall_message(&errors, left_for_restart));
+    // After the message: the retry loop only waits 15 seconds for this exe to exit.
+    crate::install::remove_folder_later();
     i32::from(!errors.is_empty())
 }
 
@@ -803,16 +850,100 @@ unsafe fn theme_children(hwnd: HWND, dark: bool) {
 unsafe fn shell(path: &Path, arguments: &str) -> bool {
     shell_in(path, arguments, None)
 }
+/// Whether the packaged app `aumid` (`family!app`) is a desktop app that starts without Explorer.
+/// Any failure answers false, so the launch goes through Explorer.
+unsafe fn packaged_desktop_app(aumid: &str) -> bool {
+    use windows_sys::Win32::Storage::Packaging::Appx::{GetPackagePathByFullName, GetPackagesByPackageFamily};
+    let Some((family, app)) = aumid.split_once('!') else { return false };
+    let (mut count, mut names_len) = (0u32, 0u32);
+    GetPackagesByPackageFamily(wide(family).as_ptr(), &mut count, null_mut(), &mut names_len, null_mut());
+    if count == 0 || names_len == 0 {
+        return false;
+    }
+    let mut pointers = vec![null_mut(); count as usize];
+    let mut names = vec![0u16; names_len as usize];
+    if GetPackagesByPackageFamily(wide(family).as_ptr(), &mut count, pointers.as_mut_ptr(), &mut names_len, names.as_mut_ptr()) != 0 || count == 0 {
+        return false;
+    }
+    let mut path_len = 0u32;
+    GetPackagePathByFullName(pointers[0], &mut path_len, null_mut());
+    if path_len == 0 {
+        return false;
+    }
+    let mut folder = vec![0u16; path_len as usize];
+    if GetPackagePathByFullName(pointers[0], &mut path_len, folder.as_mut_ptr()) != 0 {
+        return false;
+    }
+    let folder = String::from_utf16_lossy(&folder[..path_len.saturating_sub(1) as usize]);
+    std::fs::read_to_string(Path::new(&folder).join("AppxManifest.xml")).is_ok_and(|manifest| crate::shell_request::desktop_app(&manifest, app))
+}
+/// Starts the packaged desktop app `aumid` through the activation service, which needs no Explorer.
+/// Lets the new process take the foreground (best effort). False, with a log line, on any failure.
+unsafe fn activate_packaged(aumid: &str) -> bool {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED};
+    use windows::Win32::UI::Shell::{ApplicationActivationManager, IApplicationActivationManager, AO_NONE};
+    // Already initialised differently on this thread is fine; only balance our own call.
+    let initialised = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+    let id = wide(aumid);
+    let activated = CoCreateInstance::<_, IApplicationActivationManager>(&ApplicationActivationManager, None, CLSCTX_LOCAL_SERVER)
+        .and_then(|manager| manager.ActivateApplication(PCWSTR(id.as_ptr()), PCWSTR::null(), AO_NONE));
+    if initialised {
+        CoUninitialize();
+    }
+    match activated {
+        Ok(pid) => {
+            log(&format!("Opened {aumid} directly (pid {pid})."));
+            AllowSetForegroundWindow(pid);
+            true
+        }
+        Err(error) => {
+            log(&format!("Could not activate {aumid} directly ({error}); starting it through Explorer."));
+            false
+        }
+    }
+}
+/// Shell mode: hands a Settings page or Store app launch to the host, which opens it through
+/// Explorer. False when the host did not take it, so the caller launches directly.
+unsafe fn open_with_host(path: &Path, arguments: &str) -> bool {
+    use crate::shell_request as request;
+    let Some(target) = request::explorer_target(&path.to_string_lossy(), arguments) else { return false };
+    if let Some(aumid) = request::apps_folder_aumid(&target).filter(|aumid| packaged_desktop_app(aumid)) {
+        // `explorer.exe shell:AppsFolder\...` fails ("Class not registered") with no Explorer shell;
+        // activating the package directly does not need one. Failing that, the old path.
+        return activate_packaged(aumid);
+    }
+    let tray = FindWindowW(wide("Shell_TrayWnd").as_ptr(), null());
+    // Only the host takes these; with Explorer (or no tray) as the shell, launch directly.
+    if tray.is_null() || !crate::shell_value::window_image(tray).is_some_and(|image| crate::shell_value::is_host_image(&image)) {
+        return false;
+    }
+    let data = request::encode(&target);
+    let copy = COPYDATASTRUCT { dwData: request::OPEN_WITH_EXPLORER, cbData: data.len() as u32, lpData: data.as_ptr() as *mut _ };
+    let mut result = 0;
+    let sent = SendMessageTimeoutW(tray, WM_COPYDATA, 0, &copy as *const _ as LPARAM, SMTO_ABORTIFHUNG, 2000, &mut result);
+    if sent != 0 && result == 1 {
+        return true;
+    }
+    log(&format!("The shell host did not take {target}; starting it directly."));
+    false
+}
 unsafe fn shell_in(path: &Path, arguments: &str, directory: Option<&Path>) -> bool {
     if crate::launch_unelevated::process_elevated() {
-        // Admin mode never starts apps elevated; with no helper the launch fails.
+        // Admin mode never starts apps elevated, not even a packaged one it would activate
+        // itself: the unelevated helper runs `open_here`. With no helper the launch fails.
         let started = crate::launch_unelevated::shell_unelevated(path, arguments, directory);
         if !started {
             log(&format!("Could not start {} without elevation.", path.display()));
         }
         return started;
     }
-    shell_direct(path, arguments, directory)
+    open_here(path, arguments, directory)
+}
+/// Opens the item from this process: in shell mode through the host or the activation service
+/// when it needs that, otherwise directly. Never hands it on to a helper, so a helper cannot loop.
+unsafe fn open_here(path: &Path, arguments: &str, directory: Option<&Path>) -> bool {
+    (crate::binds::shell_mode() && open_with_host(path, arguments)) || shell_direct(path, arguments, directory)
 }
 unsafe fn shell_direct(path: &Path, arguments: &str, directory: Option<&Path>) -> bool {
     let directory = directory.map(|p| wide(&p.to_string_lossy()));
@@ -900,7 +1031,8 @@ pub fn run() {
             return;
         }
         let mut arguments: Vec<String> = std::env::args().skip(1).collect();
-        if arguments.first().is_some_and(|v| v == "--restart") {
+        let restarted = arguments.first().is_some_and(|v| v == "--restart");
+        if restarted {
             // Restart from the menu: wait for the old copy to restore the desktop and exit.
             if let Some(pid) = arguments.get(1).and_then(|v| v.parse::<u32>().ok()) {
                 let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
@@ -912,8 +1044,8 @@ pub fn run() {
             arguments.drain(..arguments.len().min(2));
         }
         if let Some((path, args, folder)) = crate::launch_unelevated::parse_helper_args(&arguments) {
-            // Started by an elevated instance through Explorer: open the item and exit.
-            std::process::exit(if shell_direct(&path, &args, folder.as_deref()) { 0 } else { 1 });
+            // Started by an elevated instance as a child of the shell: open the item and exit.
+            std::process::exit(if open_here(&path, &args, folder.as_deref()) { 0 } else { 1 });
         }
         if matches!(arguments.first().map(String::as_str), Some("--install" | "--uninstall")) {
             std::process::exit(install_command(&arguments, &directory));
@@ -948,16 +1080,35 @@ pub fn run() {
                 return;
             }
         };
+        // Only the explicit --recover gives the shell back, and first of all, so a stuck overlay or
+        // a failed lock cannot stop it; start-up recovery never touches the value.
+        let shell_line = if arguments.first().is_some_and(|v| v == "--recover") {
+            match crate::shell_value::clear() {
+                Ok(true) => "\r\nWindows will start Explorer again at your next sign-in.".to_string(),
+                Ok(false) => match crate::shell_value::state() {
+                    crate::shell_value::ShellValue::Other(value) => {
+                        format!("\r\nYour Windows shell is set to {value}; Omarchy Overlay left it unchanged.")
+                    }
+                    _ => String::new(),
+                },
+                Err(error) => {
+                    log(&format!("Shell mode: could not clear the Shell value: {error}"));
+                    format!("\r\n{error}")
+                }
+            }
+        } else {
+            String::new()
+        };
         let startup_lock = match recovery::Lock::acquire() {
             Ok(lock) => lock,
             Err(error) => {
-                message(&error);
+                message(&format!("{error}{shell_line}"));
                 return;
             }
         };
         let mut mutex = CreateMutexW(null(), 0, wide(recovery::INSTANCE).as_ptr());
         if mutex.is_null() {
-            message("Could not create the session lock.");
+            message(&format!("Could not create the session lock.{shell_line}"));
             return;
         }
         if GetLastError() == ERROR_ALREADY_EXISTS {
@@ -972,7 +1123,7 @@ pub fn run() {
                     if !process.is_null() {
                         CloseHandle(process);
                     }
-                    message("Omarchy Overlay did not exit. Close its main process and run recovery again; other applications will not be stopped.");
+                    message(&format!("Omarchy Overlay did not exit. Close its main process and run recovery again; other applications will not be stopped.{shell_line}"));
                     return;
                 }
                 CloseHandle(process);
@@ -981,7 +1132,7 @@ pub fn run() {
                     if !mutex.is_null() {
                         CloseHandle(mutex);
                     }
-                    message("Another Omarchy Overlay instance is starting. Try recovery again.");
+                    message(&format!("Another Omarchy Overlay instance is starting. Try recovery again.{shell_line}"));
                     return;
                 }
             } else {
@@ -993,17 +1144,29 @@ pub fn run() {
                 return;
             }
         }
-        let report = recovery::recover(&directory);
+        // After a shell-mode Restart the old copy left the windows tiled: adopt its record.
+        let keep = crate::bar_model::keep_placements(
+            crate::binds::shell_mode(),
+            if restarted { 4 } else { 0 },
+        );
+        let mut report = recovery::recover(&directory, keep);
+        let mut saved = HashMap::new();
+        if keep {
+            match recovery::adopt_positions(&directory) {
+                Ok(adopted) => saved = adopted,
+                Err(error) => report.errors.push(error),
+            }
+        }
         if !report.errors.is_empty() {
             message(&format!(
-                "Recovery needs attention. Saved records were preserved.\r\n{}",
+                "Recovery needs attention. Saved records were preserved.\r\n{}{shell_line}",
                 report.errors.join("\r\n")
             ));
             CloseHandle(mutex);
             return;
         }
         if arguments.first().is_some_and(|v| v == "--recover") {
-            message("Desktop recovery completed. Omarchy Overlay has not changed your profile.");
+            message(&format!("Desktop recovery completed. Omarchy Overlay has not changed your profile.{shell_line}"));
             CloseHandle(mutex);
             return;
         }
@@ -1155,6 +1318,10 @@ pub fn run() {
             message("Could not create Omarchy Overlay's windows.");
             CloseHandle(mutex);
             return;
+        }
+        if crate::binds::shell_mode() && crate::launch_unelevated::process_elevated() {
+            // Only an elevated overlay outranks the host; otherwise UIPI keeps lower ones out.
+            ChangeWindowMessageFilterEx(main, WM_COPYDATA, MSGFLT_ALLOW, null_mut());
         }
         let appearance = CreateWindowExW(
             WS_EX_TOOLWINDOW,
@@ -1546,7 +1713,7 @@ pub fn run() {
             shell_hook: 0,
             taskbar_created: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
             maximized: HashSet::new(),
-            saved: HashMap::new(),
+            saved,
             scrolling: HashMap::new(),
             signature: vec![],
             dirty: true,
@@ -1579,7 +1746,14 @@ pub fn run() {
             pending_command: None,
             bind_generation: 0,
             last_profile: None,
+            notifications: crate::binds::shell_mode().then(|| {
+                let (updates, requests) = crate::notifications::start();
+                notification_card::connect(requests);
+                updates
+            }),
+            toasts: vec![],
         };
+        app.adopt_workspaces(keep);
         app.refresh_apps();
         app.restart_keys();
         if Shell_NotifyIconW(NIM_ADD, &app.tray) == 0 {
@@ -1827,6 +2001,7 @@ pub fn run() {
                 "OmarchyOverlay.exe is gone from its folder, but the drive is still there:\r\n{}\r\n\r\nIt was deleted or moved, or antivirus software removed it.\r\nThe taskbar, windows and transparency were put back and Omarchy Overlay closed.\r\nIf your antivirus quarantined it, check its history before restoring it.",
                 std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default()
             )),
+            4 => std::process::exit(App::RESTART_EXIT_CODE),
             _ => {}
         }
     }
@@ -2306,6 +2481,34 @@ impl App {
             }
         }
     }
+    /// Shell mode: shows new toasts on the notification card and keeps the whole list.
+    unsafe fn notifications_poll(&mut self) {
+        use crate::notifications::Update;
+        let Some(updates) = &self.notifications else {
+            return;
+        };
+        for update in updates.try_iter().collect::<Vec<_>>() {
+            match update {
+                Update::New(new) => {
+                    let (shown, more) = crate::notifications::card_rows(new.len(), crate::notifications::CARD_ROWS);
+                    notification_card::show_new(&new[..shown], more);
+                }
+                Update::All(all) => {
+                    notification_card::refresh_list(&all);
+                    self.toasts = all;
+                }
+                Update::Denied => notification_card::show_denied(),
+            }
+        }
+    }
+    /// Notifications: the overlay's own list in shell mode, Windows' centre otherwise.
+    unsafe fn open_notifications(&mut self) {
+        if crate::binds::shell_mode() {
+            notification_card::open_list(&self.toasts);
+        } else {
+            self.queue_system_action(4);
+        }
+    }
     /// The bar's status indicators, as Omarchy's bar shows them.
     unsafe fn update_indicators(&mut self) {
         let mut parts: Vec<String> = vec![];
@@ -2631,7 +2834,18 @@ impl App {
         self.mouse_drag = None;
         self.moves.clear();
         self.groups.clear();
-        self.saved.retain(|&key, saved| !saved.restore(key as HWND));
+        // A shell-mode Restart leaves windows where they are tiled for the new copy to adopt,
+        // and parked ones parked once their workspaces are handed off. A new copy that starts
+        // paused would not bring them back, so then they return now.
+        let keep = crate::bar_model::keep_placements(
+            crate::binds::shell_mode(),
+            EXIT_REASON.load(std::sync::atomic::Ordering::Relaxed),
+        );
+        let handed_off = keep && self.config.start_tiling && self.hand_off_workspaces();
+        self.saved.retain(|&key, saved| {
+            let parked = self.parked.contains_key(&key);
+            !crate::bar_model::restores_on_exit(keep, parked, handed_off) || !saved.restore(key as HWND)
+        });
         if let Err(error) = self.save_positions() {
             log(&error);
         }
@@ -3442,6 +3656,42 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         }
     }
 
+    if msg == WM_COPYDATA && l != 0 && crate::binds::shell_mode() {
+        let copy = &*(l as *const COPYDATASTRUCT);
+        let bytes = if copy.lpData.is_null() {
+            &[][..]
+        } else {
+            std::slice::from_raw_parts(copy.lpData as *const u8, copy.cbData as usize)
+        };
+        match copy.dwData {
+            crate::tray_list::TRAY_LIST | crate::tray_list::BALLOON if !shell_tray::from_host(w as HWND) => return 0,
+            crate::tray_list::TRAY_LIST => {
+                return match crate::tray_list::parse_list(bytes) {
+                    Ok(entries) => {
+                        shell_tray::set(entries);
+                        1
+                    }
+                    Err(error) => {
+                        log(&format!("tray: unreadable icon list ({} bytes): {error}", bytes.len()));
+                        0
+                    }
+                };
+            }
+            crate::tray_list::BALLOON => {
+                return match crate::tray_list::parse_balloon(bytes) {
+                    Ok(balloon) => {
+                        notification_card::show_balloon(balloon);
+                        1
+                    }
+                    Err(error) => {
+                        log(&format!("tray: unreadable balloon ({} bytes): {error}", bytes.len()));
+                        0
+                    }
+                };
+            }
+            _ => {}
+        }
+    }
     if msg == WM_PAINT && window_class(hwnd) == "OmarchyOverlay.OSD" {
         osd::paint(hwnd);
         return 0;
@@ -3581,6 +3831,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             }
             m if m != 0 && m == app.taskbar_created => {
                 Shell_NotifyIconW(NIM_ADD, &app.tray);
+                shell_tray::request();
                 Some(0)
             }
             m if m != 0 && m == app.shell_hook => {
@@ -3624,6 +3875,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 app.idle_tick();
                 app.update_indicators();
                 app.console_tick();
+                app.notifications_poll();
                 app.groupbar_poll();
                 app.tasks.refresh();
                 app.update_dashboard();
@@ -3886,7 +4138,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                     60 => app.set_taskbar_policy("visible"),
                     61 => app.set_taskbar_policy("auto-hide"),
                     62 => app.set_taskbar_policy("hidden"),
-                    200 => app.queue_system_action(4),
+                    200 | 209 => app.open_notifications(),
                     201 => app.queue_system_action(3),
                     202 => {
                         shell(Path::new("ms-settings:display"), "");

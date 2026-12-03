@@ -73,11 +73,15 @@ Example config files are in config\\examples.
 def build(exe: Path, out: Path, pictures: list[tuple[Path, str]] = ()) -> list[Path]:
     version = tomllib.loads((ROOT / 'Cargo.toml').read_text())['package']['version']
     out.mkdir(parents=True, exist_ok=True)
+    host = exe.with_name('OmarchyShell.exe')
+    if not host.is_file():
+        sys.exit(f'{host} is missing: build both programs before packaging')
     zips = []
     for edition in ('standard', 'admin'):
         path = out / f'OmarchyOverlay-{version}-{edition}.zip'
         with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as z:
             z.write(exe, 'OmarchyOverlay.exe')
+            z.write(host, 'OmarchyShell.exe')
             z.write(ROOT / 'RECOVER.cmd', 'RECOVER.cmd')
             z.write(ROOT / 'LICENSE', 'LICENSE.txt')
             readme = README[edition].format(version=version).replace('\n', '\r\n')
@@ -108,12 +112,13 @@ def selftest() -> None:
         temp = Path(temp)
         exe = temp / 'OmarchyOverlay.exe'
         exe.write_bytes(b'MZ dummy exe')
+        (temp / 'OmarchyShell.exe').write_bytes(b'MZ dummy host')
         standard, admin = build(exe, temp / 'dist')
         version = tomllib.loads((ROOT / 'Cargo.toml').read_text())['package']['version']
         assert standard.name == f'OmarchyOverlay-{version}-standard.zip', standard.name
         assert admin.name == f'OmarchyOverlay-{version}-admin.zip', admin.name
         names = {z: set(zipfile.ZipFile(z).namelist()) for z in (standard, admin)}
-        common = {'OmarchyOverlay.exe', 'RECOVER.cmd', 'README.txt', 'LICENSE.txt',
+        common = {'OmarchyOverlay.exe', 'OmarchyShell.exe', 'RECOVER.cmd', 'README.txt', 'LICENSE.txt',
                   'fonts/JetBrainsMonoNerdFont-Regular.ttf', 'config/examples/binds.conf'}
         assert common <= names[standard], common - names[standard]
         assert common <= names[admin], common - names[admin]

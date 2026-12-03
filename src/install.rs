@@ -333,6 +333,10 @@ pub fn start_task() -> Result<(), String> {
 #[cfg(windows)]
 pub fn remove(settings: Option<&Path>) -> Vec<String> {
     let mut errors = vec![];
+    // Deletes only a value naming OmarchyShell.exe; the unelevated uninstall already did this.
+    if let Err(e) = crate::shell_value::clear() {
+        errors.push(format!("Windows shell setting: {e}"));
+    }
     let _ = run("schtasks.exe", &["/Delete", "/F", "/TN", TASK].map(String::from));
     if shortcut().exists() {
         if let Err(e) = std::fs::remove_file(shortcut()) {
@@ -348,14 +352,54 @@ pub fn remove(settings: Option<&Path>) -> Vec<String> {
     errors
 }
 
-/// Deletes the install folder after this process exits (this exe may be in it). Removes
-/// what it can now, then retries the rest for 15 seconds from a detached command.
+/// What is still under `dir` after a delete attempt, in the order to delete it at restart:
+/// files, then folders deepest first, then `dir`. Empty when nothing but `skip` (this
+/// process's own exe, which the retry loop handles) is left.
+pub fn left_to_delete(dir: &Path, skip: Option<&Path>) -> Vec<PathBuf> {
+    fn walk(dir: &Path, skip: Option<&Path>, files: &mut Vec<PathBuf>, dirs: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            // file_type does not follow links: a junction or symlink is listed as a file and its
+            // target is never entered.
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                walk(&path, skip, files, dirs);
+                dirs.push(path);
+            } else if Some(path.as_path()) != skip {
+                files.push(path);
+            }
+        }
+    }
+    let (mut files, mut dirs) = (vec![], vec![]);
+    walk(dir, skip, &mut files, &mut dirs);
+    if files.is_empty() {
+        return vec![];
+    }
+    files.extend(dirs); // walk pushes a folder after its contents, so this is deepest first
+    files.push(dir.to_path_buf());
+    files
+}
+
+/// The last line of the uninstall message.
+pub fn uninstall_message(errors: &[String], left_for_restart: bool) -> String {
+    if !errors.is_empty() {
+        return format!("Uninstall finished with problems:\r\n{}", errors.join("\r\n"));
+    }
+    let mut text = "Omarchy Overlay is uninstalled and the desktop is restored.".to_string();
+    if left_for_restart {
+        text.push_str(" Some files are still in use; Windows removes them at the next restart.");
+    }
+    text
+}
+
+/// Deletes the install folder's contents now (this exe may be in it) and has Windows delete
+/// what is still in use (the running shell host) at the next restart. Returns true when
+/// something was left for the restart. Call `remove_folder_later` after the final message:
+/// its 15 second clock must not run while a message box holds this exe open.
 #[cfg(windows)]
-pub fn remove_folder_after_exit() {
-    use std::os::windows::process::CommandExt;
+pub fn remove_folder_now() -> bool {
     let dir = install_dir();
     if !dir.exists() {
-        return;
+        return false;
     }
     let own = std::env::current_exe().ok();
     for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
@@ -365,6 +409,18 @@ pub fn remove_folder_after_exit() {
         }
         let _ = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
     }
+    let left = left_to_delete(&dir, own.as_deref());
+    for path in &left {
+        delete_at_restart(path);
+    }
+    !left.is_empty()
+}
+
+/// Retries the folder removal for 15 seconds from a detached command, once this exe exits.
+#[cfg(windows)]
+pub fn remove_folder_later() {
+    use std::os::windows::process::CommandExt;
+    let dir = install_dir();
     let _ = std::process::Command::new(system("cmd.exe"))
         .raw_arg(remove_folder_command(&dir))
         .current_dir(std::env::temp_dir())
@@ -397,6 +453,52 @@ mod tests {
         assert_eq!(tray_install_items(true, false), (true, false));
         assert_eq!(tray_install_items(true, true), (false, true));
         assert_eq!(tray_install_items(false, true), (false, true));
+    }
+    #[test]
+    fn locked_leftovers_are_listed_files_first_then_folders_then_the_folder() {
+        let dir = std::env::temp_dir().join(format!("overlay-left-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("fonts/deep")).unwrap();
+        let host = dir.join("OmarchyShell.exe");
+        let own = dir.join("OmarchyOverlay.exe");
+        std::fs::write(&host, "").unwrap();
+        std::fs::write(&own, "").unwrap();
+        std::fs::write(dir.join("fonts/deep/a.ttf"), "").unwrap();
+        let left = left_to_delete(&dir, Some(&own));
+        assert_eq!(left.last(), Some(&dir));
+        assert!(left.contains(&host) && !left.contains(&own));
+        let at = |p: &Path| left.iter().position(|x| x == p).unwrap();
+        assert!(at(&dir.join("fonts/deep/a.ttf")) < at(&dir.join("fonts/deep")));
+        assert!(at(&dir.join("fonts/deep")) < at(&dir.join("fonts")));
+        assert!(at(&dir.join("fonts")) < at(&dir));
+        std::fs::remove_file(&host).unwrap();
+        std::fs::remove_file(dir.join("fonts/deep/a.ttf")).unwrap();
+        assert!(left_to_delete(&dir, Some(&own)).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn the_leftover_walk_never_enters_a_link() {
+        let base = std::env::temp_dir().join(format!("overlay-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (dir, outside) = (base.join("install"), base.join("outside"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("keep.txt"), "").unwrap();
+        std::fs::write(dir.join("a.txt"), "").unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("link")).unwrap();
+        std::os::unix::fs::symlink(&dir, dir.join("cycle")).unwrap();
+        let left = left_to_delete(&dir, None);
+        assert!(left.iter().all(|p| p.starts_with(&dir)), "{left:?}");
+        assert!(left.contains(&dir.join("link")) && left.contains(&dir.join("cycle")));
+        assert!(!left.iter().any(|p| p.ends_with("keep.txt")));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+    #[test]
+    fn the_uninstall_message_says_what_waits_for_a_restart() {
+        assert_eq!(uninstall_message(&[], false), "Omarchy Overlay is uninstalled and the desktop is restored.");
+        assert!(uninstall_message(&[], true).contains("next restart"));
+        assert!(uninstall_message(&["x".into()], true).starts_with("Uninstall finished with problems"));
     }
     #[test]
     fn winget_package_folder_is_recognised() {
