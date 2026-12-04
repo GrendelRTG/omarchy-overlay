@@ -291,6 +291,77 @@ Found along the way:
   edition's overlay runs as administrator, so the toggle refuses to turn shell mode on.
 - **Smart App Control** blocks the unsigned exe outright (see the README).
 
+## Review-fix checks in the VM
+
+The review fixes (a3dbeb0, d7dc5c4, 4a0c59d, 5509b76) ran in the VM as worktest on
+2026-12-04, built from 5509b76, with the stock theme. All 14 checks passed. The
+Standard edition was unpacked in a test folder. For the Admin edition, worktest was
+added to Administrators for the session and installed it elevated through a scheduled
+task, because the UAC prompt was not used. No recordings were made. A tray fixture
+(one hidden window owning numbered icons, which logs every callback it receives) did
+the clicking checks.
+
+Standard edition, in shell mode:
+
+- **1, tray clicks through the host:** passed. Left click: the fixture got 0x201, 0x202
+  and 0x400 and its window came to the front. Right click: 0x204, 0x205 and 0x7B, and its
+  menu opened (`fix-tray-click.png`). An icon behind the "+N" overflow got its click
+  under its own id, and a balloon click arrived as 0x405.
+- **2, two GUID icons on one window and id:** passed. Each got its own click, with its
+  own callback (0x8101 and 0x8102). Quirk: a GUID icon with the same window and id as a
+  plain icon is still taken for that plain icon.
+- **3, Settings and a Store app through a visit:** passed. Super+Ctrl+D started
+  `visit: begin for ms-settings:display`. Calculator, started from a key during the
+  visit, opened directly. The visit ended once both had closed (`ending Explorer`,
+  `visit done`). The overlay re-added its tray icon about 17 times at the handback.
+- **4, a folder window keeps the visit:** passed. A folder opened inside the visiting
+  Explorer (same PID). Explorer stayed when Settings closed and ended in the same second
+  that the folder closed. The large-copy case was not run.
+- **5, request security:** passed. A medium-integrity WM_COPYDATA with `dwData`
+  0x4F4D4531 sent to `Shell_TrayWnd` logged `tray: WM_COPYDATA 1330464049 (40 bytes) not
+  handled` and started no visit. A low-integrity process sending OPEN or CLICK to
+  `OmarchyShell.Requests` got 0 back, with error 5 (access denied).
+- **6, a long notification list:** passed. With 28 balloons the card stays inside the
+  work area with "Clear all" visible, and × brings an older one into view
+  (`fix-notification-list.png`).
+- **7, menu Restart and Exit:** passed. After Restart, the rectangles of all seven tiled
+  windows were unchanged (`Replaced): Adopt`). Exit put the windows back where they were
+  before tiling and started Explorer (`Clean): StartExplorer`).
+- **8, `shell-appbar` suite:** passed twice in a row (5 checks, 0 failures each).
+  `shell-appbar smoke` is refused with "run them alone, not with other suites".
+- **9, `.exe` inside a folder name:** passed. With the Shell value
+  `C:\Tools\OmarchyShell.exe.config\CustomShell.exe`, `--recover` left the value as it
+  was (`fix-exe-parsing.png`).
+
+Admin edition, installed with `--install --yes --quiet --user`. The host ran
+unelevated and logged `starting overlay through the logon task`; the overlay ran
+elevated, started by the task:
+
+- **10, clicks on elevated icons:** passed. The elevated fixture got its left and right
+  clicks, and the elevated overlay's own icon opened its menu
+  (`fix-admin-tray-click.png`). No `click blocked` line was logged: a medium host's tray
+  callbacks reach elevated apps.
+- **11, a forged icon list:** passed. A non-elevated process sent an OMT1 list naming
+  another process's window with callback 0x10, using wParam = `Shell_TrayWnd`. The
+  overlay accepted the list and drew a blank icon, but clicking it logged `click: no icon
+  window=0x1042a id=77 callback=0x10; ignored` and nothing reached the window.
+- **12, overlay crashes:** passed. The first kill gave `Crashed): StartOverlay` and the
+  new copy came from the logon task, elevated. A second kill 44 s later gave
+  `Crashed): StartExplorer`. A restart brought shell mode back.
+- **13, shell mode after Restart and Exit:** passed. The overlay restarted during a
+  visit logged `Shell mode: on`. After menu Exit, a copy started by hand runs as a
+  normal overlay: it reads Explorer's tray (`Tray lookup:` is logged), which shell mode
+  never does. One misleading line: after Exit, the old copy's watchdog logs `Shell mode:
+  on`. It decides while the host still holds its mutex (`recovery::watchdog` calls
+  `shell_mode()`), so in the log the line appears to belong to the new copy.
+- **14, uninstall in shell mode, then reinstall:** passed. The uninstall cleared the
+  Shell value, renamed the running host to `OmarchyShell.exe.install-old`, and queued
+  that file and the folder for deletion at restart. A reinstall before the restart, then
+  setting the Shell value again, put `OmarchyShell.exe` back. After the restart the file
+  was there and shell mode started through the logon task. Windows skipped the queued
+  folder delete because the folder was not empty. A plain uninstall followed by a
+  restart removed the folder.
+
 ## Not in this plan
 
 Still open after B3:
