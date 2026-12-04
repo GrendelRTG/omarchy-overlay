@@ -26,6 +26,8 @@ enum Row {
 struct Card {
     hwnd: HWND,
     rows: Vec<Row>,
+    /// The oldest rows left out so the card fits the work area; they sit before the last row.
+    hidden: Vec<Row>,
     /// The list (focused, stays open) rather than new toasts (not focused, timed).
     list: bool,
     dpi: i32,
@@ -158,7 +160,19 @@ fn row_height(row: &Row, line: i32, pad: i32) -> i32 {
         Row::More(_) | Row::ClearAll => line + 2 * pad,
     }
 }
-unsafe fn show(rows: Vec<Row>, list: bool) {
+/// How many leading rows of `heights` fit in `max` pixels together with the last row, which is
+/// always kept (the history's "Clear all"); the rows between are the oldest and are dropped.
+fn leading_rows_that_fit(heights: &[i32], max: i32) -> usize {
+    let Some((last, rest)) = heights.split_last() else {
+        return 0;
+    };
+    let mut used = *last;
+    rest.iter().take_while(|h| {
+        used += **h;
+        used <= max
+    }).count()
+}
+unsafe fn show(mut rows: Vec<Row>, list: bool) {
     let hwnd = window();
     if hwnd.is_null() {
         return;
@@ -183,9 +197,12 @@ unsafe fn show(rows: Vec<Row>, list: bool) {
     ReleaseDC(null_mut(), dc);
     DeleteObject(font as HGDIOBJ);
     let line = metrics.tmHeight.max(unit(14));
+    let heights: Vec<i32> = rows.iter().map(|r| row_height(r, line, unit(PAD))).collect();
+    let keep = leading_rows_that_fit(&heights, info.rcWork.bottom - info.rcWork.top - 2 * unit(GAP));
+    let hidden: Vec<Row> = if keep + 1 < rows.len() { rows.drain(keep..rows.len() - 1).collect() } else { Vec::new() };
     let height: i32 = rows.iter().map(|r| row_height(r, line, unit(PAD))).sum();
     let width = unit(WIDTH);
-    CARD.with_borrow_mut(|card| *card = Some(Card { hwnd, rows, list, dpi, line }));
+    CARD.with_borrow_mut(|card| *card = Some(Card { hwnd, rows, hidden, list, dpi, line }));
     SetWindowPos(
         hwnd,
         HWND_TOPMOST,
@@ -317,11 +334,14 @@ unsafe fn click(hwnd: HWND, x: i32, y: i32) {
                     BALLOONS.with_borrow_mut(|list| drop_balloon(list, &toast));
                 }
             }
-            let taken = CARD.with_borrow_mut(|card| card.as_mut().map(|c| (std::mem::take(&mut c.rows), c.list)));
-            let Some((mut rows, list)) = taken else {
+            let taken = CARD.with_borrow_mut(|card| card.as_mut().map(|c| (std::mem::take(&mut c.rows), std::mem::take(&mut c.hidden), c.list)));
+            let Some((mut rows, hidden, list)) = taken else {
                 return;
             };
             rows.remove(index);
+            // Put the hidden rows back so an older one takes the removed row's place.
+            let last = rows.len().saturating_sub(1);
+            rows.splice(last..last, hidden);
             if rows.iter().any(|row| matches!(row, Row::Toast(_))) {
                 show(rows, list);
             } else {
@@ -384,4 +404,18 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         _ => {}
     }
     DefWindowProcW(hwnd, msg, w, l)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::leading_rows_that_fit;
+
+    #[test]
+    fn keeps_the_newest_rows_and_the_last_one() {
+        assert_eq!(leading_rows_that_fit(&[10, 10, 10, 5], 100), 3, "all fit");
+        assert_eq!(leading_rows_that_fit(&[10, 10, 10, 5], 25), 2, "the last row's 5 is reserved");
+        assert_eq!(leading_rows_that_fit(&[10, 10, 10, 5], 4), 0, "even the last row alone is kept");
+        assert_eq!(leading_rows_that_fit(&[5], 1), 0);
+        assert_eq!(leading_rows_that_fit(&[], 1), 0);
+    }
 }

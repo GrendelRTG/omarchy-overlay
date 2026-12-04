@@ -18,6 +18,9 @@ function Check($name,[bool]$ok,$detail=''){$rows.Add(@{name=$name;passed=$ok;det
 $NEW=0;$REMOVE=1;$GETAUTO=7;$SETAUTO=8;$BOTTOM=3
 $a=[Windows.Forms.Form]::new();$b=[Windows.Forms.Form]::new()
 foreach($f in $a,$b){$f.ShowInTaskbar=$false;$f.Opacity=0;$f.Show()}
+$log=Join-Path $env:LOCALAPPDATA 'OmarchyShell\shell.log'
+# Lines before this count belong to earlier runs.
+$before=if(Test-Path $log){@(Get-Content $log).Count}else{0}
 try{
  foreach($f in $a,$b){[void][AppBarProbe]::Send($NEW,$f.Handle,$BOTTOM,$false)}
  Check 'First bar claims the bottom edge' ([AppBarProbe]::Send($SETAUTO,$a.Handle,$BOTTOM,$true) -eq 1)
@@ -25,8 +28,8 @@ try{
  Check 'GETAUTOHIDEBAR returns the first bar' ([AppBarProbe]::Send($GETAUTO,[IntPtr]::Zero,$BOTTOM,$false) -eq $a.Handle.ToInt64())
  [void][AppBarProbe]::Send($REMOVE,$a.Handle,$BOTTOM,$false)
  Check 'After the first bar is removed the second may claim the edge' ([AppBarProbe]::Send($SETAUTO,$b.Handle,$BOTTOM,$true) -eq 1)
- $log=Join-Path $env:LOCALAPPDATA 'OmarchyShell\shell.log'
- Check 'shell.log records the claims' ((Get-Content $log -Tail 40) -match 'auto-hide Bottom claim ok' -and (Get-Content $log -Tail 40) -match 'auto-hide Bottom claim refused')
+ $new=@(Get-Content $log|Select-Object -Skip $before)
+ Check 'shell.log records the claims' (($new -match 'auto-hide Bottom claim ok') -and ($new -match 'auto-hide Bottom claim refused'))
 }catch{$rows.Add(@{name='Shell app-bar harness';passed=$false;detail=$_.Exception.ToString()})}
 finally{
  foreach($f in $a,$b){[void][AppBarProbe]::Send($REMOVE,$f.Handle,$BOTTOM,$false);$f.Close()}

@@ -17,7 +17,9 @@ DEFAULTS = ['smoke', 'recovery', 'customization', 'workspaces', 'desktop',
 parser = argparse.ArgumentParser(description=__doc__)
 # Release suites, run on request: 'standard' (limited token) and 'install' (run elevated).
 RELEASES = ['standard', 'install']
-parser.add_argument('suites', nargs='*', choices=DEFAULTS + RELEASES)
+# Opt-in: needs a VM that is already in shell mode.
+SHELL = ['shell-appbar']
+parser.add_argument('suites', nargs='*', choices=DEFAULTS + RELEASES + SHELL)
 parser.add_argument('--guest', default=os.environ.get('OVERLAY_VM_GUEST', r'C:\Users\tester\OmarchyOverlay-Test'))
 parser.add_argument('--exe', type=pathlib.Path, default=ROOT / 'target/x86_64-pc-windows-msvc/release/OmarchyOverlay.exe')
 args = parser.parse_args()

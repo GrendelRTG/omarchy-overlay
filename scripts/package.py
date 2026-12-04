@@ -124,8 +124,10 @@ def selftest() -> None:
         assert common <= names[admin], common - names[admin]
         assert not {'INSTALL.cmd', 'edition-admin'} & names[standard], names[standard]
         assert names[admin] - names[standard] == {'INSTALL.cmd', 'edition-admin'}, names[admin] - names[standard]
-        digest = lambda z: hashlib.sha256(zipfile.ZipFile(z).read('OmarchyOverlay.exe')).hexdigest()
-        assert digest(standard) == digest(admin) == hashlib.sha256(exe.read_bytes()).hexdigest()
+        digest = lambda z, name: hashlib.sha256(zipfile.ZipFile(z).read(name)).hexdigest()
+        assert digest(standard, 'OmarchyOverlay.exe') == digest(admin, 'OmarchyOverlay.exe') == hashlib.sha256(exe.read_bytes()).hexdigest()
+        host_sha = hashlib.sha256((temp / 'OmarchyShell.exe').read_bytes()).hexdigest()
+        assert digest(standard, 'OmarchyShell.exe') == digest(admin, 'OmarchyShell.exe') == host_sha
         assert zipfile.ZipFile(admin).read('edition-admin') == b''
         readme = lambda z: zipfile.ZipFile(z).read('README.txt').decode()
         assert 'Standard' in readme(standard) and 'INSTALL.cmd' not in readme(standard)

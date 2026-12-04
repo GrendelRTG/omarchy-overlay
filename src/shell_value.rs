@@ -9,11 +9,18 @@ pub enum ShellValue {
     Other(String),
 }
 
+/// Where an unquoted program's `.exe` starts: the first one followed by the end of the text or
+/// whitespace, so `OmarchyShell.exe.config\\x.exe` is not cut at its first `.exe`.
+fn exe_end(text: &str) -> Option<usize> {
+    let lower = text.to_ascii_lowercase();
+    lower.match_indices(".exe").map(|(at, _)| at).find(|at| text[at + 4..].chars().next().is_none_or(char::is_whitespace))
+}
+
 /// The program token of `text`, or the verdict when it is settled before looking at a file name.
 fn program_of(text: &str) -> Result<&str, ShellValue> {
     match text.strip_prefix('"') {
         Some(rest) => Ok(rest.split('"').next().unwrap_or("")),
-        None => match text.to_ascii_lowercase().find(".exe") {
+        None => match exe_end(text) {
             // A space before .exe is part of the program only in a full path (`C:\Program Files\...`);
             // otherwise it separates the program from its arguments (`notepad C:\x\OmarchyShell.exe`).
             Some(at) if text[..at].contains(char::is_whitespace) && !text.starts_with(['\\', '/']) && text.as_bytes().get(1) != Some(&b':') => {
@@ -299,6 +306,14 @@ mod tests {
         assert_eq!(host_program(Some("explorer.exe")), None);
         assert_eq!(host_program(Some(r"notepad C:\x\OmarchyShell.exe")), None);
         assert_eq!(host_program(None), None);
+    }
+
+    #[test]
+    fn an_exe_inside_a_longer_name_does_not_end_the_program() {
+        let tricky = r"C:\Tools\OmarchyShell.exe.config\CustomShell.exe";
+        assert_eq!(classify(Some(tricky)), ShellValue::Other(tricky.into()));
+        assert_eq!(classify(Some(r"C:\x\OmarchyShell.exe -flag")), ShellValue::Ours);
+        assert_eq!(classify(Some(r"C:\x\OmarchyShell.exe")), ShellValue::Ours);
     }
 
     #[test]

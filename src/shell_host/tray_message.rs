@@ -255,9 +255,12 @@ mod tests {
         let (command, icon) = parse(&state(1, NIF_STATE, 0)).unwrap();
         assert!(apply(&mut icons, command, icon));
         assert!(!icons[0].hidden);
-        let (command, icon) = parse(&state(1, 0, 1)).unwrap();
+        let (command, icon) = parse(&state(1, NIF_STATE, 1)).unwrap();
         assert!(apply(&mut icons, command, icon));
-        assert!(!icons[0].hidden, "no NIF_STATE keeps the state");
+        assert!(icons[0].hidden);
+        let (command, icon) = parse(&state(1, 0, 0)).unwrap();
+        assert!(apply(&mut icons, command, icon));
+        assert!(icons[0].hidden, "no NIF_STATE keeps the state");
     }
 
     #[test]
