@@ -78,9 +78,28 @@ fn decide(failures: &[u64], now: u64) -> Action {
     }
 }
 
+/// Whether the overlay in `folder` is the installed Admin edition, which must be started through
+/// its elevated logon task: the folder is `%ProgramFiles%\OmarchyOverlay` (`install_dir` in
+/// src/install.rs; the install does not copy the `edition-admin` marker).
+pub fn starts_through_task(folder: &std::path::Path, program_files: &std::path::Path) -> bool {
+    // Built as text so the Windows separator is used on every build host.
+    let installed = format!("{}\\OmarchyOverlay", program_files.display());
+    folder.to_string_lossy().eq_ignore_ascii_case(&installed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_installed_admin_folder_starts_through_the_task() {
+        use std::path::Path;
+        let program_files = Path::new(r"C:\Program Files");
+        assert!(starts_through_task(Path::new(r"C:\Program Files\OmarchyOverlay"), program_files));
+        assert!(starts_through_task(Path::new(r"c:\program files\omarchyoverlay"), program_files));
+        assert!(!starts_through_task(Path::new(r"C:\Tools\OmarchyOverlay"), program_files), "a Standard copy");
+        assert!(!starts_through_task(Path::new(r"C:\Program Files\Other"), program_files));
+    }
 
     #[test]
     fn first_start_starts_the_overlay() {

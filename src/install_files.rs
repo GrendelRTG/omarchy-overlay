@@ -210,7 +210,7 @@ fn same_content(a: &Path, b: &Path) -> bool {
     }
 }
 /// A free `<name>.install-old` name, replacing an earlier leftover when it can.
-fn aside_name(path: &Path) -> PathBuf {
+pub fn aside_name(path: &Path) -> PathBuf {
     let first = with_suffix(path, OLD);
     if !first.exists() || fs::remove_file(&first).is_ok() {
         return first;

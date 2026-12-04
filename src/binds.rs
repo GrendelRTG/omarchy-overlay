@@ -207,7 +207,8 @@ pub fn defaults() -> Vec<Bind> {
 
 /// The host sets OMARCHY_OVERLAY_SHELL=1 on the overlay it starts as the Windows shell.
 /// An overlay the host adopts (an elevated copy started at sign-in) has no such variable, so on
-/// Windows the session's own Shell value and shell window decide too. Decided once per process.
+/// Windows the session's own Shell value and running host decide too (see
+/// `shell_value::session_is_ours`; an Explorer visit still counts). Decided once per process.
 pub fn shell_mode() -> bool {
     static MODE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *MODE.get_or_init(|| {

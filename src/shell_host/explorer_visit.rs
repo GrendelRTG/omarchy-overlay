@@ -17,7 +17,8 @@ pub enum Step {
     /// The target was opened; waiting for the app's window.
     Opening { since: u64 },
     /// Explorer stays while Store app windows are open (it would orphan them, and Windows
-    /// would suspend them). `since` is when one was last seen, or when the stay began.
+    /// would suspend them), or while it shows a folder or copy window of its own (they would
+    /// die with it). `since` is when one was last seen, or when the stay began.
     Staying { since: u64 },
     /// Explorer was ended; waiting for it to be gone.
     Ending { since: u64 },
@@ -58,6 +59,8 @@ pub struct Seen {
     /// A Store app process seen during the visit still runs. A frame in a higher window band
     /// (Calculator's "Keep on top") is not listed, so its process is what holds the stay.
     pub tracked_alive: bool,
+    /// The visiting Explorer shows a folder or a copy's progress; ending it would close them.
+    pub explorer_windows: bool,
     pub other_host: bool,
     /// The shell tray belongs to an Explorer that is not the visiting one: Windows started
     /// Explorer as the shell (shell mode was turned off), so it is a handover.
@@ -93,7 +96,7 @@ pub fn tick(step: Step, now: u64, seen: &Seen) -> (Step, Order) {
             (Step::Staying { since: now }, Order::None)
         }
         Step::Staying { .. } if seen.explorer_gone => (Step::Handing { since: now }, Order::None),
-        Step::Staying { .. } if seen.app_windows > 0 || seen.tracked_alive => (Step::Staying { since: now }, Order::None),
+        Step::Staying { .. } if seen.app_windows > 0 || seen.tracked_alive || seen.explorer_windows => (Step::Staying { since: now }, Order::None),
         Step::Staying { since } if over(since, GONE) => end,
         Step::Ending { .. } if seen.explorer_gone => (Step::Handing { since: now }, Order::None),
         // Still there one END after the Kill: give up on it and take the shell back.
@@ -248,17 +251,30 @@ mod glue {
         String::from_utf16_lossy(&class[..length])
     }
 
-    /// Every top-level `ApplicationFrameWindow`.
-    fn frames() -> Vec<HWND> {
+    /// Every top-level window.
+    fn top_windows() -> Vec<HWND> {
         unsafe extern "system" fn each(window: HWND, list: LPARAM) -> i32 {
-            if class_of(window) == "ApplicationFrameWindow" {
-                unsafe { (*(list as *mut Vec<usize>)).push(window as usize) };
-            }
+            unsafe { (*(list as *mut Vec<usize>)).push(window as usize) };
             1
         }
         let mut list: Vec<usize> = Vec::new();
         unsafe { EnumWindows(Some(each), &mut list as *mut _ as LPARAM) };
         list.into_iter().map(|window| window as HWND).collect()
+    }
+
+    /// Every top-level `ApplicationFrameWindow`.
+    fn frames() -> Vec<HWND> {
+        top_windows().into_iter().filter(|&window| class_of(window) == "ApplicationFrameWindow").collect()
+    }
+
+    /// Whether Explorer `pid` shows a folder window or a copy/move progress window.
+    fn explorer_windows(pid: u32) -> bool {
+        pid != 0
+            && top_windows().into_iter().any(|window| {
+                pid_of(window) == pid
+                    && unsafe { IsWindowVisible(window) != 0 }
+                    && matches!(class_of(window).as_str(), "CabinetWClass" | "OperationStatusWindow")
+            })
     }
 
     /// A frame that is shown: visible, not cloaked, with the app's own `CoreWindow` in it (an
@@ -358,6 +374,7 @@ mod glue {
                 track(&apps);
                 TRACKED.with_borrow_mut(|tracked| tracked.retain(|&app| !process_gone(app)));
                 seen.tracked_alive = TRACKED.with_borrow(|tracked| !tracked.is_empty());
+                seen.explorer_windows = explorer_windows(pid);
                 seen.explorer_gone = pid != 0 && process_gone(pid);
             }
             Step::Ending { .. } => seen.explorer_gone = if pid != 0 { process_gone(pid) } else { tray_window().is_null() },
@@ -396,9 +413,9 @@ mod glue {
             log(&format!("visit: {before:?} -> {after:?} after {} ms", now() - BEGAN.get()));
             if matches!(after, Step::Staying { .. }) {
                 let tracked = TRACKED.with_borrow(Clone::clone);
-                log(&format!("visit: Explorer stays while {} Store app windows are open or an app it showed runs ({tracked:?})", app_pids().len()));
+                log(&format!("visit: Explorer stays while {} Store app windows are open, an app it showed runs ({tracked:?}) or it shows a folder or copy window", app_pids().len()));
             } else if matches!(before, Step::Staying { .. }) {
-                log("visit: no Store app windows are open and no app it showed still runs");
+                log("visit: no Store app windows, folder or copy windows are open and no app it showed still runs");
             }
         }
         STEP.set(after);
@@ -589,6 +606,14 @@ mod tests {
     fn a_stay_holds_while_an_app_it_showed_still_runs_with_no_window_listed() {
         let s = Step::Staying { since: 0 };
         assert_eq!(tick(s, 250_000, &Seen { tracked_alive: true, ..Seen::default() }), (Step::Staying { since: 250_000 }, Order::None));
+    }
+
+    #[test]
+    fn a_stay_holds_while_the_visiting_explorer_shows_a_folder_or_a_copy() {
+        let s = Step::Staying { since: 0 };
+        let open = Seen { explorer_windows: true, ..Seen::default() };
+        assert_eq!(tick(s, 250_000, &open), (Step::Staying { since: 250_000 }, Order::None));
+        assert_eq!(tick(s, 50, &Seen { explorer_gone: true, ..open }), (Step::Handing { since: 50 }, Order::None));
     }
 
     #[test]

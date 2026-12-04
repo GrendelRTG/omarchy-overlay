@@ -30,6 +30,9 @@ struct Position {
     hwnd: usize,
     pid: u32,
     marker: usize,
+    // Only written mid-adoption, so a finished record reads as before in older copies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    previous: Option<usize>,
     normal: [i32; 4],
     flags: u32,
     show: u32,
@@ -56,6 +59,7 @@ pub(super) fn save_positions(
             hwnd: hwnd as usize,
             pid: s.pid,
             marker: s.marker,
+            previous: s.previous,
             normal: [
                 s.normal_screen.left,
                 s.normal_screen.top,
@@ -113,6 +117,7 @@ unsafe fn read_positions(directory: &Path) -> Result<Vec<(isize, Saved)>, String
             placement,
             pid: record.pid,
             marker: record.marker,
+            previous: record.previous,
             normal_screen: RECT {
                 left: record.normal[0],
                 top: record.normal[1],
@@ -146,31 +151,28 @@ unsafe fn recover_positions(directory: &Path) -> Result<usize, String> {
 pub(super) unsafe fn adopt_positions(directory: &Path) -> Result<HashMap<isize, Saved>, String> {
     let me = GetCurrentProcessId() as usize;
     let mut adopted = HashMap::new();
-    let mut previous = HashMap::new();
     for (key, mut saved) in read_positions(directory)? {
         // A window closed since the old copy exited; recovery would skip it as well.
         if saved.matches(key as HWND) {
-            previous.insert(key, saved.marker);
+            // A record left by a crash mid-adoption may name the older owner as previous.
+            let old = GetPropW(key as HWND, wide(PLACEMENT_OWNER).as_ptr()) as usize;
+            saved.previous = Some(old);
             saved.marker = me;
             adopted.insert(key, saved);
         }
     }
-    // The record first: if it cannot be written, the windows keep the marks the old record names.
+    // The record names both owners first: a crash before every mark moves still matches each window.
     save_positions(directory, &adopted)?;
-    let mut unmarked = false;
     for (&key, saved) in adopted.iter_mut() {
         let hwnd = key as HWND;
-        let old = previous[&key];
+        let old = saved.previous.take().unwrap_or(me);
         if SetPropW(hwnd, wide(PLACEMENT_OWNER).as_ptr(), me as HANDLE) == 0 {
             saved.marker = old;
-            unmarked = true;
         } else if GetPropW(hwnd, wide(scrolling_runtime::HIDDEN).as_ptr()) as usize == old {
             SetPropW(hwnd, wide(scrolling_runtime::HIDDEN).as_ptr(), me as HANDLE);
         }
     }
-    if unmarked {
-        save_positions(directory, &adopted)?;
-    }
+    save_positions(directory, &adopted)?;
     Ok(adopted)
 }
 #[derive(Default, Serialize)]

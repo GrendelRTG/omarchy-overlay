@@ -237,6 +237,9 @@ struct Saved {
     pid: u32,
     normal_screen: RECT,
     marker: usize,
+    /// The old copy's marker while a Restart's copy moves each window's mark to itself, so a
+    /// crash in between leaves every window still matching.
+    previous: Option<usize>,
 }
 const PLACEMENT_OWNER: &str = "OmarchyOverlay.PlacementOwner.v1";
 impl Saved {
@@ -245,7 +248,10 @@ impl Saved {
         GetWindowThreadProcessId(hwnd, &mut pid);
         IsWindow(hwnd) != 0
             && pid == self.pid
-            && GetPropW(hwnd, wide(PLACEMENT_OWNER).as_ptr()) as usize == self.marker
+            && {
+                let owner = GetPropW(hwnd, wide(PLACEMENT_OWNER).as_ptr()) as usize;
+                owner == self.marker || Some(owner) == self.previous
+            }
     }
     unsafe fn restore(&self, hwnd: HWND) -> bool {
         if !self.matches(hwnd) {
@@ -2272,6 +2278,7 @@ impl App {
                 pid,
                 normal_screen,
                 marker: GetCurrentProcessId() as usize,
+                previous: None,
             },
         );
         if let Err(error) = self.save_positions() {

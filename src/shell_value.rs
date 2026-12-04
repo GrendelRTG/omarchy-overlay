@@ -57,10 +57,13 @@ pub fn host_program(value: Option<&str>) -> Option<String> {
     program_of(value?.trim()).ok().map(str::to_string)
 }
 
-/// Whether this session's shell is OmarchyShell: the value names it, the file exists, and Explorer
-/// does not own the shell window (no window yet is fine: at sign-in the host has not made it).
-pub fn session_is_ours(value: &ShellValue, host_exists: bool, shell_owner: Option<&str>) -> bool {
-    *value == ShellValue::Ours && host_exists && !shell_owner.is_some_and(|owner| file_name(owner).eq_ignore_ascii_case("explorer.exe"))
+/// Whether this session's shell is OmarchyShell: the value names it, the file exists, and a host
+/// serves this session (`host_active`, which holds through an Explorer visit) or Explorer does not
+/// own the shell window (no window yet is fine: at sign-in the host has not made it).
+pub fn session_is_ours(value: &ShellValue, host_exists: bool, host_active: bool, shell_owner: Option<&str>) -> bool {
+    *value == ShellValue::Ours
+        && host_exists
+        && (host_active || !shell_owner.is_some_and(|owner| file_name(owner).eq_ignore_ascii_case("explorer.exe")))
 }
 
 /// Whether `image` (a process image path) is the shell host.
@@ -103,7 +106,25 @@ pub fn session_shell_is_ours() -> bool {
     let Some(program) = host_program(value.as_deref()) else {
         return false;
     };
-    session_is_ours(&ShellValue::Ours, Path::new(&program).exists(), shell_owner().as_deref())
+    session_is_ours(&ShellValue::Ours, Path::new(&program).exists(), host_active(), shell_owner().as_deref())
+}
+
+/// Whether a host in this session holds `HOST_ACTIVE` (it drops it when it hands the session to Explorer).
+#[cfg(windows)]
+fn host_active() -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED};
+    use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
+    use windows_sys::Win32::System::Threading::OpenMutexW;
+    let name: Vec<u16> = crate::shell_request::HOST_ACTIVE.encode_utf16().chain([0]).collect();
+    unsafe {
+        let handle = OpenMutexW(SYNCHRONIZE, 0, name.as_ptr());
+        if handle.is_null() {
+            // Denied still means it exists.
+            return GetLastError() == ERROR_ACCESS_DENIED;
+        }
+        CloseHandle(handle);
+        true
+    }
 }
 
 /// Only a missing value means Explorer; a value that cannot be read never does.
@@ -291,12 +312,14 @@ mod tests {
     #[test]
     fn an_overlay_the_host_adopts_is_in_shell_mode() {
         let ours = ShellValue::Ours;
-        assert!(session_is_ours(&ours, true, None), "at sign-in the host has no shell window yet");
-        assert!(session_is_ours(&ours, true, Some(r"C:\Program Files\OmarchyOverlay\OmarchyShell.exe")));
-        assert!(!session_is_ours(&ours, true, Some(r"C:\Windows\Explorer.EXE")), "toggled on, not signed out yet");
-        assert!(!session_is_ours(&ours, false, None), "Windows falls back to Explorer when the host is missing");
-        assert!(!session_is_ours(&ShellValue::Explorer, true, None));
-        assert!(!session_is_ours(&ShellValue::Other("cmd.exe".into()), true, None));
+        let explorer = Some(r"C:\Windows\Explorer.EXE");
+        assert!(session_is_ours(&ours, true, false, None), "at sign-in the host has no shell window yet");
+        assert!(session_is_ours(&ours, true, true, Some(r"C:\Program Files\OmarchyOverlay\OmarchyShell.exe")));
+        assert!(!session_is_ours(&ours, true, false, explorer), "toggled on, not signed out yet: Explorer is the shell, no host runs");
+        assert!(session_is_ours(&ours, true, true, explorer), "an Explorer visit: the host still serves the session");
+        assert!(!session_is_ours(&ours, false, true, None), "Windows falls back to Explorer when the host is missing");
+        assert!(!session_is_ours(&ShellValue::Explorer, true, true, None));
+        assert!(!session_is_ours(&ShellValue::Other("cmd.exe".into()), true, true, None));
     }
 
 

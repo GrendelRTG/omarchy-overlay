@@ -53,7 +53,7 @@ mod host {
     use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
     use windows_sys::Win32::System::Threading::{
-        GetExitCodeProcess, OpenProcess, WaitForSingleObject, INFINITE, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        CreateMutexW, GetExitCodeProcess, OpenProcess, WaitForSingleObject, INFINITE, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId};
     use windows_sys::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
@@ -72,12 +72,15 @@ mod host {
         let overlay = std::env::current_exe().map(|exe| exe.with_file_name("OmarchyOverlay.exe"));
         match overlay {
             Ok(overlay) if overlay.exists() => {
+                // Held until the host hands the session to Explorer; a visit keeps it.
+                let name: Vec<u16> = crate::shell_request::HOST_ACTIVE.encode_utf16().chain([0]).collect();
+                let active = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) } as usize;
                 // Explorer's order: the desktop, then the tray, both before the overlay adds its icon.
                 crate::desktop::create();
                 crate::tray::create();
                 // After the tray exists, so startup apps can add their icons.
                 std::thread::spawn(crate::startup::run);
-                std::thread::spawn(move || supervise(overlay));
+                std::thread::spawn(move || supervise(overlay, active));
             }
             other => {
                 log(&format!("no overlay to start ({other:?}); starting Explorer"));
@@ -98,7 +101,8 @@ mod host {
     /// The overlay's main window class: `MAIN_CLASS` in src/windows.rs.
     const OVERLAY_CLASS: &str = "OmarchyOverlay.Main";
 
-    fn supervise(overlay: PathBuf) {
+    /// `active` is the `HOST_ACTIVE` mutex, closed when the session goes to Explorer.
+    fn supervise(overlay: PathBuf, active: usize) {
         let mut failures = Vec::new();
         // A host Windows restarted finds the overlay the old host started still running.
         let mut adopted = running_overlay(Duration::ZERO);
@@ -108,17 +112,23 @@ mod host {
                     log("waiting on the overlay that is already running");
                     wait(process)
                 }
-                None => {
-                    log("starting overlay");
-                    // Tells the overlay it is the shell, so it adds the keys Explorer used to handle.
-                    match Command::new(&overlay).env("OMARCHY_OVERLAY_SHELL", "1").spawn() {
-                        Ok(mut child) => child.wait().ok().and_then(|status| status.code()),
-                        Err(error) => {
-                            log(&format!("could not start overlay: {error}"));
-                            None
+                None => match start_through_task(&overlay) {
+                    Some(process) => {
+                        log("waiting on the overlay the logon task started");
+                        wait(process)
+                    }
+                    None => {
+                        log("starting overlay");
+                        // Tells the overlay it is the shell, so it adds the keys Explorer used to handle.
+                        match Command::new(&overlay).env("OMARCHY_OVERLAY_SHELL", "1").spawn() {
+                            Ok(mut child) => child.wait().ok().and_then(|status| status.code()),
+                            Err(error) => {
+                                log(&format!("could not start overlay: {error}"));
+                                None
+                            }
                         }
                     }
-                }
+                },
             };
             let other = running_overlay(wait_for_copy(code));
             let exit = exit_kind(code, other.is_some());
@@ -132,6 +142,7 @@ mod host {
                 }
                 Action::Stop => {}
                 Action::StartExplorer => {
+                    unsafe { CloseHandle(active as HANDLE) };
                     crate::desktop::close();
                     crate::tray::close();
                     start_explorer();
@@ -144,6 +155,35 @@ mod host {
                 return;
             }
         }
+    }
+
+    /// The installed Admin edition's overlay, started elevated through its logon task (this host
+    /// is never elevated, so a plain start would lose that). None when this is not that
+    /// install, or the task fails or no overlay window appears in time: the caller spawns one.
+    fn start_through_task(overlay: &std::path::Path) -> Option<HANDLE> {
+        use std::os::windows::process::CommandExt;
+        let program_files = std::env::var_os("ProgramFiles").map_or_else(|| PathBuf::from(r"C:\Program Files"), PathBuf::from);
+        if !crate::supervisor::starts_through_task(overlay.parent()?, &program_files) {
+            return None;
+        }
+        log("starting overlay through the logon task");
+        let windows = std::env::var_os("WINDIR").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+        let started = Command::new(windows.join(r"System32\schtasks.exe"))
+            .args(["/Run", "/TN", "Omarchy Overlay"]) // TASK in src/install.rs
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .status();
+        match started {
+            Ok(status) if status.success() => {}
+            other => {
+                log(&format!("the logon task did not run ({other:?}); starting the overlay directly"));
+                return None;
+            }
+        }
+        let process = running_overlay(wait_for_copy(Some(crate::supervisor::RESTARTING)));
+        if process.is_none() {
+            log("no overlay appeared from the logon task; starting the overlay directly");
+        }
+        process
     }
 
     /// The running overlay's process, looking for its window for up to `wait`.

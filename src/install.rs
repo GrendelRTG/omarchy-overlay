@@ -379,6 +379,20 @@ pub fn left_to_delete(dir: &Path, skip: Option<&Path>) -> Vec<PathBuf> {
     files
 }
 
+/// Renames each file in `left` aside (a running exe can be renamed) so the restart deletes the
+/// retired name, never a file a reinstall puts at the live name. Keeps a path whose rename failed.
+pub fn retire_for_restart(left: Vec<PathBuf>) -> Vec<PathBuf> {
+    left.into_iter()
+        .map(|path| {
+            if !path.is_file() {
+                return path;
+            }
+            let retired = crate::install_files::aside_name(&path);
+            if std::fs::rename(&path, &retired).is_ok() { retired } else { path }
+        })
+        .collect()
+}
+
 /// The last line of the uninstall message.
 pub fn uninstall_message(errors: &[String], left_for_restart: bool) -> String {
     if !errors.is_empty() {
@@ -409,7 +423,7 @@ pub fn remove_folder_now() -> bool {
         }
         let _ = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
     }
-    let left = left_to_delete(&dir, own.as_deref());
+    let left = retire_for_restart(left_to_delete(&dir, own.as_deref()));
     for path in &left {
         delete_at_restart(path);
     }
@@ -474,6 +488,27 @@ mod tests {
         std::fs::remove_file(&host).unwrap();
         std::fs::remove_file(dir.join("fonts/deep/a.ttf")).unwrap();
         assert!(left_to_delete(&dir, Some(&own)).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn locked_files_are_retired_aside_so_a_reinstall_is_never_deleted_at_restart() {
+        let dir = std::env::temp_dir().join(format!("overlay-retire-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("fonts")).unwrap();
+        let host = dir.join("OmarchyShell.exe");
+        std::fs::write(&host, "old").unwrap();
+        std::fs::write(dir.join("fonts/a.ttf"), "old").unwrap();
+        let queued = retire_for_restart(left_to_delete(&dir, None));
+        assert!(!host.exists(), "the live name is free for a reinstall");
+        assert!(!queued.contains(&host) && !queued.contains(&dir.join("fonts/a.ttf")), "{queued:?}");
+        let retired = queued.iter().find(|p| p.parent() == Some(dir.as_path()) && p.is_file()).unwrap();
+        assert_eq!(std::fs::read_to_string(retired).unwrap(), "old");
+        assert_eq!(&queued[queued.len() - 2..], [dir.join("fonts"), dir.clone()], "folders still queued, last");
+        // A second uninstall before the restart retires the new copy too; whatever sits at a
+        // queued retired name is garbage, so reusing a deletable one is fine.
+        std::fs::write(&host, "new").unwrap();
+        let again = retire_for_restart(vec![host.clone()]);
+        assert!(!host.exists() && std::fs::read_to_string(&again[0]).unwrap() == "new");
         let _ = std::fs::remove_dir_all(&dir);
     }
     #[cfg(unix)]

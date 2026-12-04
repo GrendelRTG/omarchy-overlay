@@ -7,6 +7,10 @@ pub const OPEN_WITH_EXPLORER: usize = 0x4F4D_4531;
 /// tray click). It keeps the default message filter, so UIPI keeps lower-integrity senders out.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub const REQUEST_CLASS: &str = "OmarchyShell.Requests";
+/// A mutex the host holds while it serves the session as its shell, through an Explorer visit
+/// too; `Local\` makes it per session. The overlay reads it to tell a visit from Explorer as the shell.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub const HOST_ACTIVE: &str = "Local\\OmarchyShell.Active";
 /// The most bytes of target the host reads.
 #[allow(dead_code)] // only the host decodes; the overlay compiles this file too
 pub const MAX: usize = 2048;
