@@ -264,15 +264,15 @@ fn icon_rect(data: &[u8]) -> LRESULT {
     }
 }
 
-/// A `CLICK` request: posts the click to the icon the host recorded under that window and ID,
-/// with the callback and version recorded at registration. 1 when every message was posted.
+/// A `CLICK` request: posts the click to the icon the host recorded under that window, ID and callback
+/// (GUID icons can share the first two), with the callback and version recorded at registration. 1 when every message was posted.
 fn click_icon(data: &[u8]) -> LRESULT {
-    let Some((window, id, kind)) = decode_click(data) else {
+    let Some((window, id, callback, kind)) = decode_click(data) else {
         log(&format!("click: unreadable request ({} bytes)", data.len()));
         return 0;
     };
-    let Some(icon) = ICONS.with_borrow(|icons| icons.iter().find(|icon| icon.window == window && icon.id == id).cloned()) else {
-        log(&format!("click: no icon window={window:#x} id={id}; ignored"));
+    let Some(icon) = ICONS.with_borrow(|icons| icons.iter().find(|icon| icon.window == window && icon.id == id && icon.callback == callback).cloned()) else {
+        log(&format!("click: no icon window={window:#x} id={id} callback={callback:#x}; ignored"));
         return 0;
     };
     post(icon.window, icon.callback, icon.id, icon.version, &kind.messages(icon.version)) as LRESULT

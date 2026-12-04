@@ -71,7 +71,7 @@ pub fn click_messages(version: u32, right: bool) -> Vec<u32> {
 }
 
 /// `dwData` of a click request ('OMC1') the overlay sends to the host's request window. It names
-/// the icon only; the host posts with the callback and version it recorded, never ones sent to it.
+/// the icon (window, ID, callback) as a lookup key only; the host posts with the callback and version it recorded.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub const CLICK: usize = 0x4F4D_4331;
 
@@ -95,30 +95,32 @@ impl ClickKind {
     }
 }
 
-/// A click request's payload: the icon's window and ID, then the kind, little-endian.
+/// A click request's payload: the icon's window, ID and callback message, then the kind,
+/// little-endian. Icons registered by GUID can share a window and ID, so the callback helps tell them apart.
 #[allow(dead_code)] // only the overlay sends; the host compiles this file too
-pub fn encode_click(window: u32, id: u32, kind: ClickKind) -> [u8; 12] {
-    let mut bytes = [0; 12];
+pub fn encode_click(window: u32, id: u32, callback: u32, kind: ClickKind) -> [u8; 16] {
+    let mut bytes = [0; 16];
     bytes[..4].copy_from_slice(&window.to_le_bytes());
     bytes[4..8].copy_from_slice(&id.to_le_bytes());
-    bytes[8..].copy_from_slice(&(kind as u32).to_le_bytes());
+    bytes[8..12].copy_from_slice(&callback.to_le_bytes());
+    bytes[12..].copy_from_slice(&(kind as u32).to_le_bytes());
     bytes
 }
 
-/// The (window, ID, kind) of a click request, or `None` when it is not one.
+/// The (window, ID, callback, kind) of a click request, or `None` when it is not one.
 #[allow(dead_code)] // only the host reads; the overlay compiles this file too
-pub fn decode_click(bytes: &[u8]) -> Option<(u32, u32, ClickKind)> {
-    if bytes.len() != 12 {
+pub fn decode_click(bytes: &[u8]) -> Option<(u32, u32, u32, ClickKind)> {
+    if bytes.len() != 16 {
         return None;
     }
     let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
-    let kind = match word(8) {
+    let kind = match word(12) {
         0 => ClickKind::Left,
         1 => ClickKind::Right,
         2 => ClickKind::Balloon,
         _ => return None,
     };
-    Some((word(0), word(4), kind))
+    Some((word(0), word(4), word(8), kind))
 }
 
 /// How many of `total` icons the bar shows inline when it has room for `max` items: all of
@@ -239,12 +241,13 @@ mod tests {
     #[test]
     fn a_click_request_names_the_icon_and_the_kind_only() {
         for kind in [ClickKind::Left, ClickKind::Right, ClickKind::Balloon] {
-            assert_eq!(decode_click(&encode_click(0x1234, 7, kind)), Some((0x1234, 7, kind)));
+            assert_eq!(decode_click(&encode_click(0x1234, 7, 0x401, kind)), Some((0x1234, 7, 0x401, kind)));
         }
-        assert_eq!(decode_click(&[0; 11]), None, "too short");
-        assert_eq!(decode_click(&[0; 13]), None, "too long");
-        let mut unknown = encode_click(1, 2, ClickKind::Left);
-        unknown[8] = 9;
+        assert_eq!(decode_click(&[0; 15]), None, "too short");
+        assert_eq!(decode_click(&[0; 17]), None, "too long");
+        assert_eq!(decode_click(&[0; 12]), None, "the old 12-byte request");
+        let mut unknown = encode_click(1, 2, 3, ClickKind::Left);
+        unknown[12] = 9;
         assert_eq!(decode_click(&unknown), None, "an unknown kind");
     }
 

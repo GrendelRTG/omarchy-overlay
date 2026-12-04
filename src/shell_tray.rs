@@ -62,7 +62,7 @@ pub unsafe fn balloon_click(entry: &TrayEntry) {
     ask_host(entry, ClickKind::Balloon);
 }
 
-/// Asks the host to post the click. Only the icon's key goes: the list may be forged, so the
+/// Asks the host to post the click. Only the icon's key (window, ID, callback) goes: the list may be forged, so the
 /// overlay (maybe elevated) never posts to a window or callback from it; the host uses its own records.
 unsafe fn ask_host(entry: &TrayEntry, kind: ClickKind) {
     let host = host_requests();
@@ -74,7 +74,7 @@ unsafe fn ask_host(entry: &TrayEntry, kind: ClickKind) {
     GetWindowThreadProcessId(host, &mut pid);
     // The host lets the app take the foreground in turn; it can only pass on what it was given.
     AllowSetForegroundWindow(pid);
-    let data = encode_click(entry.window, entry.id, kind);
+    let data = encode_click(entry.window, entry.id, entry.callback, kind);
     let copy = COPYDATASTRUCT { dwData: CLICK, cbData: data.len() as u32, lpData: data.as_ptr() as *mut _ };
     let mut result = 0;
     if SendMessageTimeoutW(host, WM_COPYDATA, 0, &copy as *const _ as LPARAM, SMTO_ABORTIFHUNG, 500, &mut result) == 0 {
