@@ -31,20 +31,26 @@ pub struct Balloon {
 #[cfg_attr(not(windows), allow(dead_code))]
 pub const REQUEST: &str = "OmarchyOverlay.TrayList";
 
+#[allow(dead_code)] // only the host posts clicks; the overlay compiles this file too
 const WM_LBUTTONDOWN: u32 = 0x201;
+#[allow(dead_code)]
 const WM_RBUTTONDOWN: u32 = 0x204;
+#[allow(dead_code)]
 const WM_CONTEXTMENU: u32 = 0x7B;
+#[allow(dead_code)]
 const NIN_SELECT: u32 = 0x400;
 /// Sent to an icon's callback when the user clicks its balloon.
-#[allow(dead_code)] // only the overlay posts it; the host compiles this file too
+#[allow(dead_code)]
 pub const NIN_BALLOONUSERCLICK: u32 = 0x405;
 
+#[allow(dead_code)]
 fn make_long(low: u32, high: u32) -> isize {
     ((low & 0xFFFF) | (high << 16)) as i32 as isize
 }
 
 /// The `wparam` and `lparam` an icon's app expects for a callback message: version 4 icons
 /// get the point and the message packed with the icon ID, older ones the ID and message.
+#[allow(dead_code)]
 pub fn callback_params(version: u32, id: u32, message: u32, x: i32, y: i32) -> (usize, isize) {
     if version >= 4 {
         (make_long(x as u32, y as u32) as usize, make_long(message, id))
@@ -54,6 +60,7 @@ pub fn callback_params(version: u32, id: u32, message: u32, x: i32, y: i32) -> (
 }
 
 /// The messages a click sends: down and up, plus the version 4 select or context menu message.
+#[allow(dead_code)]
 pub fn click_messages(version: u32, right: bool) -> Vec<u32> {
     let down = if right { WM_RBUTTONDOWN } else { WM_LBUTTONDOWN };
     let mut messages = vec![down, down + 1];
@@ -61,6 +68,57 @@ pub fn click_messages(version: u32, right: bool) -> Vec<u32> {
         messages.push(if right { WM_CONTEXTMENU } else { NIN_SELECT });
     }
     messages
+}
+
+/// `dwData` of a click request ('OMC1') the overlay sends to the host's request window. It names
+/// the icon only; the host posts with the callback and version it recorded, never ones sent to it.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub const CLICK: usize = 0x4F4D_4331;
+
+/// What the user clicked: the icon with either button, or its balloon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClickKind {
+    Left,
+    Right,
+    Balloon,
+}
+
+impl ClickKind {
+    /// The callback messages this click sends to an icon of `version`.
+    #[allow(dead_code)] // only the host posts; the overlay compiles this file too
+    pub fn messages(self, version: u32) -> Vec<u32> {
+        match self {
+            ClickKind::Left => click_messages(version, false),
+            ClickKind::Right => click_messages(version, true),
+            ClickKind::Balloon => vec![NIN_BALLOONUSERCLICK],
+        }
+    }
+}
+
+/// A click request's payload: the icon's window and ID, then the kind, little-endian.
+#[allow(dead_code)] // only the overlay sends; the host compiles this file too
+pub fn encode_click(window: u32, id: u32, kind: ClickKind) -> [u8; 12] {
+    let mut bytes = [0; 12];
+    bytes[..4].copy_from_slice(&window.to_le_bytes());
+    bytes[4..8].copy_from_slice(&id.to_le_bytes());
+    bytes[8..].copy_from_slice(&(kind as u32).to_le_bytes());
+    bytes
+}
+
+/// The (window, ID, kind) of a click request, or `None` when it is not one.
+#[allow(dead_code)] // only the host reads; the overlay compiles this file too
+pub fn decode_click(bytes: &[u8]) -> Option<(u32, u32, ClickKind)> {
+    if bytes.len() != 12 {
+        return None;
+    }
+    let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    let kind = match word(8) {
+        0 => ClickKind::Left,
+        1 => ClickKind::Right,
+        2 => ClickKind::Balloon,
+        _ => return None,
+    };
+    Some((word(0), word(4), kind))
 }
 
 /// How many of `total` icons the bar shows inline when it has room for `max` items: all of
@@ -110,8 +168,10 @@ pub fn parse_balloon(bytes: &[u8]) -> Result<Balloon, String> {
 
 /// Whether a `TRAY_LIST` or `BALLOON` came from the shell host. The host puts its own
 /// `Shell_TrayWnd` in `wParam`, so `sender` must be the current one (`tray`) and belong to
-/// another process than the overlay (`own_pid`). The sender chooses `wParam`, so this
-/// stops stray and careless senders; UIPI keeps lower-integrity ones out.
+/// another process than the overlay (`own_pid`). The sender chooses `wParam`, so this only
+/// stops stray and careless senders: any process (an elevated overlay lets lower-integrity
+/// ones in too) can forge a list. That draws a fake icon or card at worst, because clicks go
+/// to the host by icon key (`CLICK`) and it posts only to icons it recorded itself.
 #[allow(dead_code)] // only the overlay checks; the host compiles this file too
 pub fn trusted_sender(sender: usize, tray: usize, sender_pid: u32, own_pid: u32) -> bool {
     sender != 0 && sender == tray && sender_pid != 0 && sender_pid != own_pid
@@ -174,6 +234,25 @@ mod tests {
         assert_eq!((parsed.title.chars().count(), parsed.text.chars().count()), (MAX_BALLOON_TITLE, MAX_BALLOON_TEXT));
         assert!(parse_balloon(&vec![b' '; MAX_LIST_BYTES + 1]).unwrap_err().contains("too large"));
         assert!(parse_balloon(b"not json").is_err());
+    }
+
+    #[test]
+    fn a_click_request_names_the_icon_and_the_kind_only() {
+        for kind in [ClickKind::Left, ClickKind::Right, ClickKind::Balloon] {
+            assert_eq!(decode_click(&encode_click(0x1234, 7, kind)), Some((0x1234, 7, kind)));
+        }
+        assert_eq!(decode_click(&[0; 11]), None, "too short");
+        assert_eq!(decode_click(&[0; 13]), None, "too long");
+        let mut unknown = encode_click(1, 2, ClickKind::Left);
+        unknown[8] = 9;
+        assert_eq!(decode_click(&unknown), None, "an unknown kind");
+    }
+
+    #[test]
+    fn each_click_kind_sends_its_messages() {
+        assert_eq!(ClickKind::Left.messages(4), click_messages(4, false));
+        assert_eq!(ClickKind::Right.messages(0), click_messages(0, true));
+        assert_eq!(ClickKind::Balloon.messages(4), [NIN_BALLOONUSERCLICK]);
     }
 
     #[test]

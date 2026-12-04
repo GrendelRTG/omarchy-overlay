@@ -302,7 +302,7 @@ mod glue {
         pids_named(START_MENU_HOST).iter().any(|pid| !before.contains(pid))
     }
 
-    /// Called by the tray for an `OPEN_WITH_EXPLORER` message. Returns 1 at once (the overlay
+    /// Called by the request window for an `OPEN_WITH_EXPLORER` message. Returns 1 at once (the overlay
     /// waits for it); the windows close on the first tick, after this returns.
     pub fn request(data: &[u8]) -> LRESULT {
         let Some(target) = decode(data) else {

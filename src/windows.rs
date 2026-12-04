@@ -903,6 +903,12 @@ unsafe fn activate_packaged(aumid: &str) -> bool {
         }
     }
 }
+/// The shell host's request window, or null when no host runs (or it is between trays).
+unsafe fn host_requests() -> HWND {
+    let window = FindWindowExW(HWND_MESSAGE, null_mut(), wide(crate::shell_request::REQUEST_CLASS).as_ptr(), null());
+    let ours = !window.is_null() && crate::shell_value::window_image(window).is_some_and(|image| crate::shell_value::is_host_image(&image));
+    if ours { window } else { null_mut() }
+}
 /// Shell mode: hands a Settings page or Store app launch to the host, which opens it through
 /// Explorer. False when the host did not take it, so the caller launches directly.
 unsafe fn open_with_host(path: &Path, arguments: &str) -> bool {
@@ -913,15 +919,15 @@ unsafe fn open_with_host(path: &Path, arguments: &str) -> bool {
         // activating the package directly does not need one. Failing that, the old path.
         return activate_packaged(aumid);
     }
-    let tray = FindWindowW(wide("Shell_TrayWnd").as_ptr(), null());
-    // Only the host takes these; with Explorer (or no tray) as the shell, launch directly.
-    if tray.is_null() || !crate::shell_value::window_image(tray).is_some_and(|image| crate::shell_value::is_host_image(&image)) {
+    // Only the host takes these; with Explorer as the shell (or during a visit), launch directly.
+    let host = host_requests();
+    if host.is_null() {
         return false;
     }
     let data = request::encode(&target);
     let copy = COPYDATASTRUCT { dwData: request::OPEN_WITH_EXPLORER, cbData: data.len() as u32, lpData: data.as_ptr() as *mut _ };
     let mut result = 0;
-    let sent = SendMessageTimeoutW(tray, WM_COPYDATA, 0, &copy as *const _ as LPARAM, SMTO_ABORTIFHUNG, 2000, &mut result);
+    let sent = SendMessageTimeoutW(host, WM_COPYDATA, 0, &copy as *const _ as LPARAM, SMTO_ABORTIFHUNG, 2000, &mut result);
     if sent != 0 && result == 1 {
         return true;
     }
@@ -1320,7 +1326,8 @@ pub fn run() {
             return;
         }
         if crate::binds::shell_mode() && crate::launch_unelevated::process_elevated() {
-            // Only an elevated overlay outranks the host; otherwise UIPI keeps lower ones out.
+            // The host is below an elevated overlay. This lets any lower process send a forged
+            // tray list too, which only draws: clicks go to the host by icon key (shell_tray::ask_host).
             ChangeWindowMessageFilterEx(main, WM_COPYDATA, MSGFLT_ALLOW, null_mut());
         }
         let appearance = CreateWindowExW(

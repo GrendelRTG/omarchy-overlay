@@ -3,22 +3,27 @@
 //! Icons are kept here and the visible ones sent to the overlay, which draws them in its bar.
 
 use crate::log::log;
-use crate::tray_list::{callback_params, click_messages, Balloon, TrayEntry, BALLOON, REQUEST, TRAY_LIST};
+use crate::tray_list::{callback_params, click_messages, decode_click, Balloon, TrayEntry, BALLOON, CLICK, REQUEST, TRAY_LIST};
 use crate::tray_message::{apply, drop_dead, parse, take_balloon, TrayIcon};
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
-use windows_sys::Win32::Foundation::{GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows_sys::Win32::Foundation::{GetLastError, ERROR_ACCESS_DENIED, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 thread_local! {
     static ICONS: RefCell<Vec<TrayIcon>> = const { RefCell::new(Vec::new()) };
+    /// Windows whose clicks were refused, so each is logged once.
+    static BLOCKED: RefCell<HashSet<u32>> = RefCell::new(HashSet::new());
 }
 /// True while a SEND timer runs; changes during it ride along instead of restarting it.
 static SEND_PENDING: AtomicBool = AtomicBool::new(false);
 static WINDOW: AtomicUsize = AtomicUsize::new(0);
+/// The message-only window that takes the overlay's requests (`shell_request::REQUEST_CLASS`).
+static REQUESTS: AtomicUsize = AtomicUsize::new(0);
 /// True from the moment Windows asks to end the session, so the supervisor starts nothing
 /// while apps close. Every app is asked before any is told, so this is set before the
 /// overlay exits for the sign-out.
@@ -37,9 +42,10 @@ fn pack(low: i32, high: i32) -> isize {
     ((low as u16 as u32) | ((high as u16 as u32) << 16)) as i32 as isize
 }
 
-/// Creates the hidden tray window on the calling thread (which must pump messages) and
-/// tells running apps to add their icons again.
+/// Creates the hidden tray window and the request window on the calling thread (which must
+/// pump messages) and tells running apps to add their icons again.
 pub fn create() {
+    create_requests();
     unsafe {
         let class = wide("Shell_TrayWnd");
         let instance = GetModuleHandleW(null());
@@ -69,15 +75,38 @@ pub fn create() {
     }
 }
 
+/// Creates the overlay's request window. Unlike `Shell_TrayWnd` it keeps the default message
+/// filter: only the overlay (or its `--shell-open` helper) may ask for an Explorer visit or a click.
+fn create_requests() {
+    unsafe {
+        let class = wide(crate::shell_request::REQUEST_CLASS);
+        let instance = GetModuleHandleW(null());
+        let window_class = WNDCLASSW { lpfnWndProc: Some(request_proc), hInstance: instance, lpszClassName: class.as_ptr(), ..std::mem::zeroed() };
+        if RegisterClassW(&window_class) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
+            log("tray: could not register the request window");
+            return;
+        }
+        let window = CreateWindowExW(0, class.as_ptr(), null(), 0, 0, 0, 0, 0, HWND_MESSAGE, null_mut(), instance, null());
+        if window.is_null() {
+            log("tray: could not create the request window");
+            return;
+        }
+        REQUESTS.store(window as usize, Ordering::Relaxed);
+    }
+}
+
 /// `wparam` of the `WM_CLOSE` that `close` posts; any other `WM_CLOSE` (Restart Manager) is ignored.
 const CLOSE_FROM_HOST: usize = 0x4f53;
 
 /// Closes the tray window, so Explorer's own tray takes over. Any thread may close it, but the
 /// icon list is thread-local: only a call on the tray's own (main) thread clears it.
 pub fn close() {
-    let window = WINDOW.swap(0, Ordering::Relaxed);
-    if window != 0 {
-        unsafe { PostMessageW(window as HWND, WM_CLOSE, CLOSE_FROM_HOST, 0) };
+    // The request window goes too: with no host tray a visit or a click cannot be served, and
+    // the overlay then launches directly, as it does when it finds Explorer's tray.
+    for window in [WINDOW.swap(0, Ordering::Relaxed), REQUESTS.swap(0, Ordering::Relaxed)] {
+        if window != 0 {
+            unsafe { PostMessageW(window as HWND, WM_CLOSE, CLOSE_FROM_HOST, 0) };
+        }
     }
     // The apps add their icons again on TaskbarCreated; the timer that clears this died with the window.
     ICONS.with_borrow_mut(Vec::clear);
@@ -130,9 +159,28 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
             1 => icon_message(window, data),
             3 => icon_rect(data),
             0 => crate::appbar::message(data),
-            crate::shell_request::OPEN_WITH_EXPLORER => crate::explorer_visit::request(data),
             other => {
                 log(&format!("tray: WM_COPYDATA {other} ({} bytes) not handled", data.len()));
+                0
+            }
+        };
+    }
+    unsafe { DefWindowProcW(window, message, wparam, lparam) }
+}
+
+/// The request window's messages: the overlay's `OPEN_WITH_EXPLORER` and `CLICK` requests.
+unsafe extern "system" fn request_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if message == WM_CLOSE && wparam != CLOSE_FROM_HOST {
+        return 0;
+    }
+    if message == WM_COPYDATA && lparam != 0 {
+        let copy = unsafe { &*(lparam as *const COPYDATASTRUCT) };
+        let data = if copy.lpData.is_null() { &[][..] } else { unsafe { std::slice::from_raw_parts(copy.lpData as *const u8, copy.cbData as usize) } };
+        return match copy.dwData {
+            crate::shell_request::OPEN_WITH_EXPLORER => crate::explorer_visit::request(data),
+            CLICK => click_icon(data),
+            other => {
+                log(&format!("requests: WM_COPYDATA {other} ({} bytes) not handled", data.len()));
                 0
             }
         };
@@ -216,6 +264,44 @@ fn icon_rect(data: &[u8]) -> LRESULT {
     }
 }
 
+/// A `CLICK` request: posts the click to the icon the host recorded under that window and ID,
+/// with the callback and version recorded at registration. 1 when every message was posted.
+fn click_icon(data: &[u8]) -> LRESULT {
+    let Some((window, id, kind)) = decode_click(data) else {
+        log(&format!("click: unreadable request ({} bytes)", data.len()));
+        return 0;
+    };
+    let Some(icon) = ICONS.with_borrow(|icons| icons.iter().find(|icon| icon.window == window && icon.id == id).cloned()) else {
+        log(&format!("click: no icon window={window:#x} id={id}; ignored"));
+        return 0;
+    };
+    post(icon.window, icon.callback, icon.id, icon.version, &kind.messages(icon.version)) as LRESULT
+}
+
+/// Posts `messages` to an icon's callback, at the cursor. False (logged once per window) when
+/// the app refuses them, as one running as administrator does.
+fn post(window: u32, callback: u32, id: u32, version: u32, messages: &[u32]) -> bool {
+    let target = window as usize as HWND;
+    let mut pid = 0;
+    let mut point = POINT { x: 0, y: 0 };
+    unsafe {
+        GetWindowThreadProcessId(target, &mut pid);
+        // The app opens its window or menu in answer, so let it take the foreground.
+        AllowSetForegroundWindow(pid);
+        GetCursorPos(&mut point);
+    }
+    for &message in messages {
+        let (wparam, lparam) = callback_params(version, id, message, point.x, point.y);
+        if unsafe { PostMessageW(target, callback, wparam, lparam) } == 0 && unsafe { GetLastError() } == ERROR_ACCESS_DENIED {
+            if BLOCKED.with_borrow_mut(|blocked| blocked.insert(window)) {
+                log("tray: click blocked (app runs as administrator?)");
+            }
+            return false;
+        }
+    }
+    true
+}
+
 /// `OmarchyShell.exe --click <window> <callback> <id> <version> [right]`: sends an icon's
 /// app the messages a click on it would send (numbers as `shell.log` prints them).
 pub fn click(args: &[String]) {
@@ -228,11 +314,6 @@ pub fn click(args: &[String]) {
         return;
     };
     let right = args.get(4).is_some_and(|side| side == "right");
-    let mut point = POINT { x: 0, y: 0 };
-    unsafe { GetCursorPos(&mut point) };
-    for message in click_messages(version, right) {
-        let (wparam, lparam) = callback_params(version, id, message, point.x, point.y);
-        unsafe { PostMessageW(window as usize as HWND, callback, wparam, lparam) };
-    }
+    post(window, callback, id, version, &click_messages(version, right));
     log(&format!("click: {} click sent to window={window:#x} id={id} version={version}", if right { "right" } else { "left" }));
 }

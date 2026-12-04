@@ -1,8 +1,12 @@
 //! What the overlay asks the shell host to open through Explorer (Settings pages and Store
 //! apps cannot start without it), and what the host accepts. Shared by both programs.
 
-/// The `dwData` of the `WM_COPYDATA` sent to `Shell_TrayWnd`.
+/// The `dwData` of the `WM_COPYDATA` sent to the host's request window.
 pub const OPEN_WITH_EXPLORER: usize = 0x4F4D_4531;
+/// Class of the host's message-only window for the overlay's requests (an Explorer visit, a
+/// tray click). It keeps the default message filter, so UIPI keeps lower-integrity senders out.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub const REQUEST_CLASS: &str = "OmarchyShell.Requests";
 /// The most bytes of target the host reads.
 #[allow(dead_code)] // only the host decodes; the overlay compiles this file too
 pub const MAX: usize = 2048;

@@ -1,12 +1,10 @@
 //! Shell mode's tray icons: the list the shell host sends, the clicks passed on to the
 //! icons' apps and the menu of the icons that do not fit on the bar.
 use super::*;
-use crate::tray_list::{callback_params, click_messages, overflow_click, trusted_sender, TrayEntry, NIN_BALLOONUSERCLICK, REQUEST};
+use crate::tray_list::{encode_click, overflow_click, trusted_sender, ClickKind, TrayEntry, CLICK, REQUEST};
 
 thread_local! {
     static ENTRIES: RefCell<Vec<TrayEntry>> = const { RefCell::new(Vec::new()) };
-    /// Windows whose clicks were refused, so each is logged once.
-    static BLOCKED: RefCell<HashSet<u32>> = RefCell::new(HashSet::new());
     /// Senders whose tray messages were refused, so each is logged once.
     static REFUSED: RefCell<HashSet<usize>> = RefCell::new(HashSet::new());
     /// The open "+N" menu and the item a right button was released on.
@@ -54,33 +52,33 @@ pub unsafe fn request() {
     }
 }
 
-/// Sends the icon's app the messages a click on its icon sends, at the cursor.
+/// Passes a click on the icon to its app, left or right.
 pub unsafe fn click(entry: &TrayEntry, right: bool) {
-    post(entry, &click_messages(entry.version, right));
+    ask_host(entry, if right { ClickKind::Right } else { ClickKind::Left });
 }
 
 /// Tells the icon's app its balloon was clicked.
 pub unsafe fn balloon_click(entry: &TrayEntry) {
-    post(entry, &[NIN_BALLOONUSERCLICK]);
+    ask_host(entry, ClickKind::Balloon);
 }
 
-/// Posts `messages` to the icon's callback, at the cursor.
-unsafe fn post(entry: &TrayEntry, messages: &[u32]) {
-    let window = entry.window as usize as HWND;
+/// Asks the host to post the click. Only the icon's key goes: the list may be forged, so the
+/// overlay (maybe elevated) never posts to a window or callback from it; the host uses its own records.
+unsafe fn ask_host(entry: &TrayEntry, kind: ClickKind) {
+    let host = host_requests();
+    if host.is_null() {
+        log("tray: no shell host to pass the click to");
+        return;
+    }
     let mut pid = 0;
-    GetWindowThreadProcessId(window, &mut pid);
-    // The app opens its window or menu in answer, so let it take the foreground.
+    GetWindowThreadProcessId(host, &mut pid);
+    // The host lets the app take the foreground in turn; it can only pass on what it was given.
     AllowSetForegroundWindow(pid);
-    let mut point: POINT = zeroed();
-    GetCursorPos(&mut point);
-    for &message in messages {
-        let (wparam, lparam) = callback_params(entry.version, entry.id, message, point.x, point.y);
-        if PostMessageW(window, entry.callback, wparam, lparam) == 0 && GetLastError() == ERROR_ACCESS_DENIED {
-            if BLOCKED.with_borrow_mut(|blocked| blocked.insert(entry.window)) {
-                log("tray: click blocked (app runs as administrator?)");
-            }
-            return;
-        }
+    let data = encode_click(entry.window, entry.id, kind);
+    let copy = COPYDATASTRUCT { dwData: CLICK, cbData: data.len() as u32, lpData: data.as_ptr() as *mut _ };
+    let mut result = 0;
+    if SendMessageTimeoutW(host, WM_COPYDATA, 0, &copy as *const _ as LPARAM, SMTO_ABORTIFHUNG, 500, &mut result) == 0 {
+        log("tray: the shell host did not answer a click");
     }
 }
 
