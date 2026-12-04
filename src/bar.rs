@@ -12,6 +12,9 @@ use windows_sys::Win32::{
 const CLASS: &str = "OmarchyOverlay.TopBar";
 const CALLBACK: u32 = WM_APP + 30;
 const RELAYOUT: u32 = WM_APP + 31;
+/// At most this many shell-mode tray items, "+N" included: `arrange` drops every item after
+/// the first that does not fit, so a long tray would push Sound, Network and Power off the bar.
+const TRAY_CAP: usize = 8;
 /// A workspace button was clicked: wParam the workspace, lParam the bar's monitor.
 pub(super) const BAR_WORKSPACE: u32 = WM_APP + 79;
 
@@ -178,8 +181,45 @@ pub(super) unsafe fn start(
     state.rebuild();
     BAR.with(|cell| *cell.borrow_mut() = Some(state));
     poll();
+    shell_tray::request();
+}
+unsafe fn make_font(config: &BarConfig, dpi: u32) -> HFONT {
+    CreateFontW(
+        -(config.font_size * dpi as i32 / 96),
+        0,
+        0,
+        0,
+        FW_MEDIUM as i32,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET as u32,
+        OUT_DEFAULT_PRECIS as u32,
+        CLIP_DEFAULT_PRECIS as u32,
+        CLEARTYPE_QUALITY as u32,
+        FIXED_PITCH as u32,
+        wide(&fonts::face(&config.font_family)).as_ptr(),
+    )
+}
+/// The bar's text font at `dpi`, for windows drawn to match the bar; the caller deletes it.
+pub(super) unsafe fn font(dpi: u32) -> HFONT {
+    BAR.with(|cell| match cell.try_borrow().ok().as_ref().and_then(|state| state.as_ref()) {
+        Some(state) => make_font(&state.config, dpi),
+        None => make_font(&BarConfig::default(), dpi),
+    })
+}
+/// Repaints the bars for state kept outside them, such as shell mode's tray icons.
+pub(super) unsafe fn redraw() {
+    BAR.with(|cell| {
+        if let Some(state) = cell.try_borrow().ok().as_ref().and_then(|state| state.as_ref()) {
+            state.redraw();
+        }
+    });
 }
 pub(super) unsafe fn recover_taskbar(directory: &Path) -> Result<bool, String> {
+    if !bar_model::taskbar_recovery(crate::binds::shell_mode()) {
+        return Ok(false);
+    }
     let path = directory.join("taskbar-restore.json");
     if !path.exists() {
         return Ok(false);
@@ -523,6 +563,7 @@ impl State {
                     format!("{label}\nOpen windows on this monitor")
                 }
                 Module::Title => label.clone(),
+                Module::Clock if crate::binds::shell_mode() => format!("{label}\nClick: notifications"),
                 Module::Clock => format!("{label}\nOpen Windows notifications and calendar"),
                 Module::Sound => {
                     format!("{label}\nClick: Quick Settings · Scroll: volume · Middle-click: mute")
@@ -531,14 +572,15 @@ impl State {
                     format!("{label}\nNetwork link status · Click: Windows Quick Settings")
                 }
                 Module::Power => format!(
-                    "{}\nClick: Windows power settings",
+                    "{}\nClick: {}",
                     if let Some(level) = label.strip_prefix('+') {
                         format!("Battery: {level} · plugged in")
                     } else if label.ends_with('%') {
                         format!("Battery: {label}")
                     } else {
                         label.clone()
-                    }
+                    },
+                    if crate::binds::shell_mode() { "Quick Settings" } else { "Windows power settings" }
                 ),
                 Module::Divider => String::new(),
                 Module::Indicators => label
@@ -591,6 +633,34 @@ impl State {
         };
         for &module in modules {
             use Module::*;
+            if module == SystemTray && crate::binds::shell_mode() {
+                let entries = shell_tray::entries();
+                let shown = crate::tray_list::inline_count(entries.len(), TRAY_CAP);
+                for (index, entry) in entries[..shown].iter().enumerate() {
+                    items.push(Item {
+                        module,
+                        label: String::new(),
+                        width: 24,
+                        action: bar_model::TRAY_ICON + index,
+                        active: false,
+                        icon: true,
+                        tooltip: entry.tip.clone(),
+                    });
+                }
+                if shown < entries.len() {
+                    let label = format!("+{}", entries.len() - shown);
+                    items.push(Item {
+                        module,
+                        width: (label.chars().count() as i32 * self.config.font_size * 3 + 4) / 5 + 18,
+                        label,
+                        action: bar_model::TRAY_MORE,
+                        active: false,
+                        icon: false,
+                        tooltip: "More tray icons\nClick for the list".into(),
+                    });
+                }
+                continue;
+            }
             if module == Tasks {
                 let entries = self
                     .tasks
@@ -721,6 +791,9 @@ impl State {
         }
     }
     unsafe fn restore_taskbar(&mut self) {
+        if !bar_model::taskbar_recovery(crate::binds::shell_mode()) {
+            return;
+        }
         if let Err(e) = self.hidden.restore() {
             log(&e);
         }
@@ -737,9 +810,11 @@ impl State {
         self.tray_popup.as_ref().is_some_and(|p| p.warming())
     }
     unsafe fn poll_tray(&mut self) {
-        let enabled = [&self.config.left, &self.config.center, &self.config.right]
-            .iter()
-            .any(|s| s.contains(&Module::SystemTray));
+        // Shell mode has no Explorer tray to read; the host sends its icons instead.
+        let enabled = !crate::binds::shell_mode()
+            && [&self.config.left, &self.config.center, &self.config.right]
+                .iter()
+                .any(|s| s.contains(&Module::SystemTray));
         if enabled && self.tray_popup.is_none() {
             self.tray_popup = Some(tray_popup::Client::new());
         }
@@ -775,9 +850,11 @@ impl State {
         }
     }
     unsafe fn poll_tray_prepare(&mut self) {
-        let enabled = [&self.config.left, &self.config.center, &self.config.right]
-            .iter()
-            .any(|s| s.contains(&Module::SystemTray));
+        // Shell mode has no Explorer tray to read; the host sends its icons instead.
+        let enabled = !crate::binds::shell_mode()
+            && [&self.config.left, &self.config.center, &self.config.right]
+                .iter()
+                .any(|s| s.contains(&Module::SystemTray));
         if enabled && self.tray_popup.is_none() {
             self.tray_popup = Some(tray_popup::Client::new());
         }
@@ -789,6 +866,11 @@ impl State {
         }
     }
     unsafe fn apply_taskbar(&mut self) {
+        // Shell mode has no Explorer taskbar to hide; a record here would be written against
+        // the host's appbar.
+        if !bar_model::taskbar_recovery(crate::binds::shell_mode()) {
+            return;
+        }
         self.poll_tray_prepare();
         if self.tray_warming() {
             return;
@@ -865,22 +947,7 @@ impl State {
                 continue;
             }
             let dpi = GetDpiForWindow(hwnd).max(96);
-            let font = CreateFontW(
-                -(self.config.font_size * dpi as i32 / 96),
-                0,
-                0,
-                0,
-                FW_MEDIUM as i32,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET as u32,
-                OUT_DEFAULT_PRECIS as u32,
-                CLIP_DEFAULT_PRECIS as u32,
-                CLEARTYPE_QUALITY as u32,
-                FIXED_PITCH as u32,
-                wide(&fonts::face(&self.config.font_family)).as_ptr(),
-            );
+            let font = make_font(&self.config, dpi);
             apply_opacity(hwnd, self.opacity);
             desktops::follow(hwnd);
             let tooltip = CreateWindowExW(
@@ -977,70 +1044,86 @@ impl State {
             InvalidateRect(panel.hwnd, null(), 0);
         }
     }
-    /// The menu of one open program on the bar. Close asks the window to close, the same
-    /// as its own X button, so the program can still ask about unsaved work.
-    unsafe fn task_menu(&self, hwnd: HWND, window: HWND, title: &str) {
-        let menu = CreatePopupMenu();
-        let short: String = title.chars().take(40).collect();
-        AppendMenuW(menu, MF_STRING, 1, wide(&format!("Close {short}")).as_ptr());
-        let mut point: POINT = zeroed();
-        GetCursorPos(&mut point);
-        SetForegroundWindow(hwnd);
-        let selected = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_RIGHTBUTTON,
-            point.x,
-            point.y,
-            0,
-            hwnd,
-            null(),
-        );
-        DestroyMenu(menu);
-        if selected == 1 && IsWindow(window) != 0 {
-            PostMessageW(window, WM_CLOSE, 0, 0);
+}
+/// A menu the bar opens once it has let go of its state: a menu's modal loop runs the
+/// owner's timers, whose updates borrow the state and would panic.
+enum Modal {
+    Bar { owner: HWND, active: bool },
+    Task(HWND, String),
+    Overflow(Vec<crate::tray_list::TrayEntry>, POINT),
+}
+impl Modal {
+    unsafe fn open(self, hwnd: HWND) {
+        match self {
+            Modal::Bar { owner, active } => menu(hwnd, owner, active),
+            Modal::Task(window, title) => task_menu(hwnd, window, &title),
+            Modal::Overflow(entries, at) => shell_tray::overflow_menu(hwnd, &entries, at),
         }
-        PostMessageW(hwnd, WM_NULL, 0, 0);
     }
-    unsafe fn menu(&self, hwnd: HWND) {
-        let menu = CreatePopupMenu();
-        let add = |target: HMENU, id: usize, label: &str| {
-            AppendMenuW(target, MF_STRING, id, wide(label).as_ptr());
-        };
-        add(menu, 3, "Open dashboard");
-        add(menu, 1, "Search installed apps");
-        add(menu, 11, "Open windows");
-        AppendMenuW(menu, MF_SEPARATOR, 0, null());
-        add(
-            menu,
-            2,
-            if self.active {
-                "Pause tiling and restore windows"
-            } else {
-                "Enable tiling"
-            },
-        );
-        add(menu, 49, "Rebalance tiles");
-        AppendMenuW(menu, MF_SEPARATOR, 0, null());
-        add(menu, 64, "Exit before removing the stick");
-        add(menu, 6, "Restore desktop and exit");
-        let mut point: POINT = zeroed();
-        GetCursorPos(&mut point);
-        SetForegroundWindow(hwnd);
-        let selected = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_RIGHTBUTTON,
-            point.x,
-            point.y,
-            0,
-            hwnd,
-            null(),
-        );
-        DestroyMenu(menu);
-        if selected > 0 {
-            PostMessageW(self.owner, BAR_ACTION, selected as usize - 1, 0);
-        }
-        PostMessageW(hwnd, WM_NULL, 0, 0);
+}
+/// The menu of one open program on the bar. Close asks the window to close, the same
+/// as its own X button, so the program can still ask about unsaved work.
+unsafe fn task_menu(hwnd: HWND, window: HWND, title: &str) {
+    let menu = CreatePopupMenu();
+    let short: String = title.chars().take(40).collect();
+    AppendMenuW(menu, MF_STRING, 1, wide(&format!("Close {short}")).as_ptr());
+    let mut point: POINT = zeroed();
+    GetCursorPos(&mut point);
+    SetForegroundWindow(hwnd);
+    let selected = TrackPopupMenu(
+        menu,
+        TPM_RETURNCMD | TPM_RIGHTBUTTON,
+        point.x,
+        point.y,
+        0,
+        hwnd,
+        null(),
+    );
+    DestroyMenu(menu);
+    if selected == 1 && IsWindow(window) != 0 {
+        PostMessageW(window, WM_CLOSE, 0, 0);
     }
+    PostMessageW(hwnd, WM_NULL, 0, 0);
+}
+unsafe fn menu(hwnd: HWND, owner: HWND, active: bool) {
+    let menu = CreatePopupMenu();
+    let add = |target: HMENU, id: usize, label: &str| {
+        AppendMenuW(target, MF_STRING, id, wide(label).as_ptr());
+    };
+    add(menu, 3, "Open dashboard");
+    add(menu, 1, "Search installed apps");
+    add(menu, 11, "Open windows");
+    AppendMenuW(menu, MF_SEPARATOR, 0, null());
+    add(
+        menu,
+        2,
+        if active {
+            "Pause tiling and restore windows"
+        } else {
+            "Enable tiling"
+        },
+    );
+    add(menu, 49, "Rebalance tiles");
+    AppendMenuW(menu, MF_SEPARATOR, 0, null());
+    add(menu, 64, "Exit before removing the stick");
+    add(menu, 6, "Restore desktop and exit");
+    let mut point: POINT = zeroed();
+    GetCursorPos(&mut point);
+    SetForegroundWindow(hwnd);
+    let selected = TrackPopupMenu(
+        menu,
+        TPM_RETURNCMD | TPM_RIGHTBUTTON,
+        point.x,
+        point.y,
+        0,
+        hwnd,
+        null(),
+    );
+    DestroyMenu(menu);
+    if selected > 0 {
+        PostMessageW(owner, BAR_ACTION, selected as usize - 1, 0);
+    }
+    PostMessageW(hwnd, WM_NULL, 0, 0);
 }
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -1052,6 +1135,12 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
     if msg == WM_MOUSEACTIVATE {
         return MA_NOACTIVATE as isize;
     }
+    // Sent while the "+N" menu runs, so it must not wait for the bar's state.
+    if msg == WM_MENURBUTTONUP {
+        shell_tray::menu_right_button(w, l as HMENU);
+        return 0;
+    }
+    let mut modal = None;
     let handled = BAR.with(|cell| {
         let Ok(mut state) = cell.try_borrow_mut() else {
             return None;
@@ -1184,27 +1273,29 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 Some(0)
             }
             WM_RBUTTONUP => {
-                // On an open program: a small menu to close that window. Elsewhere: the bar menu.
-                let task = state
-                    .panels
-                    .iter()
-                    .find(|p| p.hwnd == hwnd)
-                    .and_then(|panel| {
-                        let x = (l as i16 as i32) * 96 / panel.dpi as i32;
-                        let width = (panel.rect.right - panel.rect.left) * 96 / panel.dpi as i32;
-                        state
-                            .slots(width, panel.monitor)
-                            .into_iter()
-                            .find(|s| x >= s.left && x < s.right)
-                            .filter(|s| s.item.module == Module::Tasks && s.item.action >= 2000)
-                            .and_then(|s| state.tasks.get(s.item.action - 2000))
-                            .filter(|task| task.valid())
-                            .map(|task| (task.hwnd, task.title.clone()))
-                    });
-                match task {
-                    Some((window, title)) => state.task_menu(hwnd, window, &title),
-                    None => state.menu(hwnd),
+                // On an open program: a small menu to close that window. On a tray icon: its
+                // app's menu. Elsewhere: the bar menu.
+                let slot = state.panels.iter().find(|p| p.hwnd == hwnd).and_then(|panel| {
+                    let x = (l as i16 as i32) * 96 / panel.dpi as i32;
+                    let width = (panel.rect.right - panel.rect.left) * 96 / panel.dpi as i32;
+                    state
+                        .slots(width, panel.monitor)
+                        .into_iter()
+                        .find(|s| x >= s.left && x < s.right)
+                });
+                if let Some(entry) = slot.as_ref().and_then(|s| shell_tray::entry_for(s.item.action)) {
+                    shell_tray::click(&entry, true);
+                    return Some(0);
                 }
+                let task = slot
+                    .filter(|s| s.item.module == Module::Tasks && s.item.action >= 2000)
+                    .and_then(|s| state.tasks.get(s.item.action - 2000))
+                    .filter(|task| task.valid())
+                    .map(|task| (task.hwnd, task.title.clone()));
+                modal = Some(match task {
+                    Some((window, title)) => Modal::Task(window, title),
+                    None => Modal::Bar { owner: state.owner, active: state.active },
+                });
                 Some(0)
             }
             WM_MOUSEWHEEL | WM_MBUTTONUP => {
@@ -1268,7 +1359,12 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                     .into_iter()
                     .find(|s| x >= s.left && x < s.right)
                 {
-                    match slot.item.action {
+                    let action = if crate::binds::shell_mode() {
+                        bar_model::shell_action(slot.item.action)
+                    } else {
+                        slot.item.action
+                    };
+                    match action {
                         208 => {
                             let anchor = RECT {
                                 left: panel.rect.left + slot.left * panel.dpi as i32 / 96,
@@ -1284,7 +1380,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                             PostMessageW(
                                 state.owner,
                                 BAR_SCROLL,
-                                usize::from(slot.item.action == 207),
+                                usize::from(action == 207),
                                 panel.monitor as isize,
                             );
                         }
@@ -1292,14 +1388,28 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                             PostMessageW(state.owner, BAR_ACTION, 10, panel.monitor as isize);
                         }
                         2000..=10000 => {
-                            if let Some(task) = state.tasks.get(slot.item.action - 2000) {
+                            if let Some(task) = state.tasks.get(action - 2000) {
                                 tasks::activate(task, true);
+                            }
+                        }
+                        bar_model::TRAY_MORE => {
+                            let mut entries = shell_tray::entries();
+                            let shown = crate::tray_list::inline_count(entries.len(), TRAY_CAP);
+                            let at = POINT {
+                                x: panel.rect.left + slot.left * panel.dpi as i32 / 96,
+                                y: panel.rect.bottom,
+                            };
+                            modal = Some(Modal::Overflow(entries.split_off(shown), at));
+                        }
+                        bar_model::TRAY_ICON..bar_model::TRAY_MORE => {
+                            if let Some(entry) = shell_tray::entry_for(action) {
+                                shell_tray::click(&entry, false);
                             }
                         }
                         100..=163 => {
                             // The owner switches: with per-monitor workspaces it is this
                             // bar's monitor that switches, not the one in focus.
-                            PostMessageW(state.owner, BAR_WORKSPACE, slot.item.action - 100, panel.monitor as isize);
+                            PostMessageW(state.owner, BAR_WORKSPACE, action - 100, panel.monitor as isize);
                         }
                         90 => desktops::task_view(),
                         91 => {
@@ -1317,7 +1427,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                         96 => desktops::start_menu(),
                         98 | 99 => {
                             if let Some(snapshot) = desktops::poll() {
-                                let index = if slot.item.action == 98 {
+                                let index = if action == 98 {
                                     snapshot.current.saturating_sub(1)
                                 } else {
                                     (snapshot.current + 1).min(snapshot.ids.len() - 1)
@@ -1343,6 +1453,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             _ => None,
         }
     });
+    if let Some(modal) = modal {
+        modal.open(hwnd);
+    }
     handled.unwrap_or_else(|| DefWindowProcW(hwnd, msg, w, l))
 }
 
@@ -1422,6 +1535,22 @@ unsafe fn paint(state: &State, hwnd: HWND) {
                 }
             }
             let mut text_left = slot.left;
+            let tray_entry = shell_tray::entry_for(slot.item.action);
+            if let Some(entry) = &tray_entry {
+                let size = 16 * scale / 96;
+                DrawIconEx(
+                    dc,
+                    (slot.left + 4) * scale / 96,
+                    (bounds.bottom - size) / 2,
+                    // An icon handle is 32 bits wide; sign-extend it as Windows does.
+                    entry.icon as i32 as isize as HICON,
+                    size,
+                    size,
+                    0,
+                    null_mut(),
+                    DI_NORMAL,
+                );
+            }
             if slot.item.icon && slot.item.module == Module::Tasks && slot.item.action >= 2000 {
                 if let Some(task) = state.tasks.get(slot.item.action - 2000) {
                     let size = 16 * scale / 96;
@@ -1439,7 +1568,10 @@ unsafe fn paint(state: &State, hwnd: HWND) {
                     text_left += 23;
                 }
             }
-            if slot.item.icon && !(slot.item.module == Module::Tasks && slot.item.action >= 2000) {
+            if slot.item.icon
+                && tray_entry.is_none()
+                && !(slot.item.module == Module::Tasks && slot.item.action >= 2000)
+            {
                 let size = 16 * scale / 96;
                 bar_icons::draw(
                     dc,

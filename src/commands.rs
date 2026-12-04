@@ -18,6 +18,7 @@ pub const BUILTINS: &[(&str, &str)] = &[
     ("lock", "Lock the PC"),
     ("sleep", "Sleep"),
     ("sign-out", "Sign out of Windows"),
+    ("toggle-shell", "Use Omarchy Overlay as the Windows shell instead of Explorer, or go back"),
     ("restart-pc", "Restart the PC"),
     ("shutdown", "Shut down the PC"),
     ("task-view", "Windows Task View"),
@@ -105,6 +106,7 @@ pub const BUILTINS: &[(&str, &str)] = &[
         "restore-desktop",
         "Restore every window to its original place",
     ),
+    ("install-font", "Install a font (a file picker in shell mode, else Windows Settings)"),
     ("reset-bar", "Reset the top bar to its defaults"),
     (
         "reset-settings",
@@ -448,7 +450,7 @@ impl Command {
     }
     /// Commands that act again while their key is held down.
     pub fn repeats(&self) -> bool {
-        matches!(self, Self::Resize { .. }) || matches!(self, Self::Action(index) if {
+        matches!(self, Self::Resize { .. } | Self::Builtin("volume-up" | "volume-down")) || matches!(self, Self::Action(index) if {
             let id = crate::shortcuts::ACTIONS[*index].id;
             id.starts_with("resize-") || id.ends_with("-opaque") || id.contains("main-pane")
         })
@@ -529,6 +531,9 @@ mod tests {
             assert!(parse(bad).is_err(), "{bad}");
         }
         assert!(parse("resize width 30").unwrap().repeats());
+        assert!(parse("volume-up").unwrap().repeats());
+        assert!(parse("volume-down").unwrap().repeats());
+        assert!(!parse("mute").unwrap().repeats());
         assert!(parse("cycle-layout-back").unwrap().tiling());
     }
     #[test]

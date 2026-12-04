@@ -5,6 +5,20 @@ use crate::commands::{self, Command};
 
 pub const DEFAULT: &str = include_str!("../config/examples/binds.conf");
 
+/// Keys Explorer handles that a shell must take over. Added only when Omarchy Overlay runs
+/// as the shell, on keys the user's binds.conf leaves free.
+pub const SHELL_DEFAULT: &str = "\
+VolumeUp, Volume up, volume-up
+VolumeDown, Volume down, volume-down
+VolumeMute, Sound on or off, mute
+Super+E, File manager, app files
+Super+R, Run a program, apps
+Super+N, Notifications, notifications
+";
+
+/// Volume keys are not program shortcuts, so they may be bound with no modifier.
+const MEDIA: [u32; 3] = [0xad, 0xae, 0xaf];
+
 pub const ALT: u32 = 1;
 pub const CTRL: u32 = 2;
 pub const SHIFT: u32 = 4;
@@ -54,6 +68,9 @@ const NAMES: &[(&str, u32)] = &[
     ("PageDown", 0x22),
     ("Insert", 0x2d),
     ("Delete", 0x2e),
+    ("VolumeMute", 0xad),
+    ("VolumeDown", 0xae),
+    ("VolumeUp", 0xaf),
 ];
 
 fn key_code(name: &str) -> Option<u32> {
@@ -107,7 +124,7 @@ impl Key {
         let last = parts[parts.len() - 1];
         let vk = key_code(last).ok_or_else(|| format!("\"{last}\" is not a key name."))?;
         let key = Self { modifiers, vk };
-        if modifiers & (SUPER | ALT) == 0 {
+        if modifiers & (SUPER | ALT) == 0 && !(modifiers == 0 && MEDIA.contains(&vk)) {
             return Err("Use Super, Alt or Ctrl+Alt, so program shortcuts stay free.".into());
         }
         if modifiers == SUPER && vk == 0x4c {
@@ -120,7 +137,7 @@ impl Key {
     }
     /// A plain-Alt key works but takes the shortcut from the focused program.
     pub fn warning(self) -> Option<&'static str> {
-        (self.modifiers & (SUPER | CTRL) == 0)
+        (self.modifiers & (SUPER | CTRL) == 0 && !MEDIA.contains(&self.vk))
             .then_some("Plain Alt keys take the shortcut from programs that use them.")
     }
     pub fn label(self) -> String {
@@ -188,9 +205,65 @@ pub fn defaults() -> Vec<Bind> {
     parse(DEFAULT).expect("built-in binds.conf is valid")
 }
 
+/// The host sets OMARCHY_OVERLAY_SHELL=1 on the overlay it starts as the Windows shell.
+/// An overlay the host adopts (an elevated copy started at sign-in) has no such variable, so on
+/// Windows the session's own Shell value and running host decide too (see
+/// `shell_value::session_is_ours`; an Explorer visit still counts). Decided once per process.
+pub fn shell_mode() -> bool {
+    static MODE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| {
+        if std::env::var_os("OMARCHY_OVERLAY_SHELL").is_some_and(|value| value == "1") {
+            return true;
+        }
+        #[cfg(windows)]
+        if crate::shell_value::session_shell_is_ours() {
+            crate::windows::log("Shell mode: on (the session's shell is OmarchyShell)");
+            return true;
+        }
+        false
+    })
+}
+
+/// Adds each SHELL_DEFAULT bind whose key `binds` leaves free; the user's binds win.
+pub fn with_shell_defaults(mut binds: Vec<Bind>) -> Vec<Bind> {
+    for mut bind in parse(SHELL_DEFAULT).expect("built-in shell binds are valid") {
+        if binds.iter().all(|b| b.key != bind.key) {
+            bind.line = 0;
+            binds.push(bind);
+        }
+    }
+    binds
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn volume_keys_need_no_modifier() {
+        let key = Key::parse("VolumeUp").unwrap();
+        assert_eq!((key.modifiers, key.vk), (0, 0xAF));
+        assert_eq!(key.label(), "VolumeUp");
+        assert_eq!(key.warning(), None);
+        assert_eq!(Key::parse("VolumeMute").unwrap().vk, 0xAD);
+        assert!(Key::parse("A").is_err());
+        assert!(Key::parse("Shift+VolumeUp").is_err());
+    }
+    #[test]
+    fn shell_defaults_fill_only_free_keys() {
+        let user = parse("Super+E, My files, app files\n").unwrap();
+        let all = with_shell_defaults(user);
+        let super_e = Key::parse("Super+E").unwrap();
+        assert_eq!(all.iter().filter(|b| b.key == super_e).count(), 1);
+        assert_eq!(all.iter().find(|b| b.key == super_e).unwrap().description, "My files");
+        assert!(all.iter().any(|b| b.key == Key::parse("VolumeMute").unwrap()));
+        assert!(all.iter().any(|b| b.key == Key::parse("Super+N").unwrap() && b.command == Command::Builtin("notifications")));
+        assert_eq!(all.len(), 6);
+    }
+    #[test]
+    fn normal_defaults_leave_explorer_keys_to_windows() {
+        let r = Key::parse("Super+R").unwrap();
+        assert!(defaults().iter().all(|b| b.key != r && b.key.vk != 0xAF));
+    }
     #[test]
     fn built_in_binds_follow_the_omarchy_laptop() {
         let binds = defaults();

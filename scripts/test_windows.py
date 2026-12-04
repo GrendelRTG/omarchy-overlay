@@ -17,7 +17,9 @@ DEFAULTS = ['smoke', 'recovery', 'customization', 'workspaces', 'desktop',
 parser = argparse.ArgumentParser(description=__doc__)
 # Release suites, run on request: 'standard' (limited token) and 'install' (run elevated).
 RELEASES = ['standard', 'install']
-parser.add_argument('suites', nargs='*', choices=DEFAULTS + RELEASES)
+# Opt-in: needs a VM that is already in shell mode.
+SHELL = ['shell-appbar']
+parser.add_argument('suites', nargs='*', choices=DEFAULTS + RELEASES + SHELL)
 parser.add_argument('--guest', default=os.environ.get('OVERLAY_VM_GUEST', r'C:\Users\tester\OmarchyOverlay-Test'))
 parser.add_argument('--exe', type=pathlib.Path, default=ROOT / 'target/x86_64-pc-windows-msvc/release/OmarchyOverlay.exe')
 args = parser.parse_args()
@@ -39,43 +41,52 @@ def vm(*arguments):
 def quote(value):
     return "'" + str(value).replace("'", "''") + "'"
 
-# The guest directory must already exist. Never replace a running controller.
-processes = vm('ps', " @(Get-Process OmarchyOverlay -ErrorAction SilentlyContinue).Count")
-if int(processes.strip()) != 0:
-    raise SystemExit('A controller/guard is running; leave it alone and finish its task first.')
+# Shell suites run against a signed-in VM already in shell mode, with the overlay running:
+# they neither abort on it nor replace the exe or config. They cannot mix with the others.
+shell = [n for n in names if n in SHELL]
+if shell and len(shell) != len(names):
+    raise SystemExit('Shell suites (' + ', '.join(SHELL) + ') need a VM in shell mode with the overlay running; run them alone, not with other suites.')
+if shell and not int(vm('ps', " @(Get-Process OmarchyShell -ErrorAction SilentlyContinue).Count").strip()):
+    raise SystemExit('OmarchyShell is not running in the guest; sign in with shell mode on and the overlay running first.')
+if not shell:
+    # The guest directory must already exist. Never replace a running controller.
+    processes = vm('ps', " @(Get-Process OmarchyOverlay -ErrorAction SilentlyContinue).Count")
+    if int(processes.strip()) != 0:
+        raise SystemExit('A controller/guard is running; leave it alone and finish its task first.')
 # The fixtures' fixed waits assume a responsive desktop. Windows 11 Home uses one CPU socket,
 # so a VM with N vCPUs as N sockets (libvirt's default) runs on one CPU and fails at random.
 cpus = int(vm('ps', ' (Get-CimInstance Win32_Processor | Measure-Object NumberOfLogicalProcessors -Sum).Sum').strip())
 if cpus < 2:
     raise SystemExit(f'The guest sees {cpus} CPU; give the VM one socket with several cores '
                      "(libvirt: <topology sockets='1' cores='4' threads='1'/>).")
-print(vm('push', str(args.exe), args.guest + r'\OmarchyOverlay.exe').strip(), flush=True)
-# 0.19: every report records the SHA256 of the exe it tested, checked on the guest's copy.
-exe_sha256 = hashlib.sha256(args.exe.read_bytes()).hexdigest()
-guest_sha256 = vm('ps', f"(Get-FileHash -Algorithm SHA256 -LiteralPath {quote(args.guest + chr(92) + 'OmarchyOverlay.exe')}).Hash").strip().lower()
-if guest_sha256 != exe_sha256:
-    raise SystemExit(f'The guest exe ({guest_sha256}) is not the one pushed ({exe_sha256}).')
-# Suites that run from the guest root expect local config.json mode; a profile left beside the
-# exe (for example by a manual probe) silently switches them to portable-profile mode.
-stray = args.guest + r'\overlay-profile.json'
-print(vm('ps', f"if(Test-Path -LiteralPath {quote(stray)}){{Remove-Item -LiteralPath {quote(stray)};'Removed a stray overlay-profile.json from the test folder.'}}").strip(), flush=True)
-if 'tray' in names:
-    print(vm('push', str(ROOT / 'profiles/overlay-profile.sample.json'), args.guest + r'\tray-example.json').strip(), flush=True)
-if 'themes' in names:
-    # An Omarchy-style theme folder (no wallpapers in the repo); the fixture removes it.
-    folder = args.guest + r'\config\themes\neon-ridge'
-    vm('ps', f'New-Item -ItemType Directory -Force {quote(folder + chr(92) + "backgrounds")}|Out-Null')
-    print(vm('push', str(ROOT / 'themes/omarchy/neon-ridge.toml'), folder + r'\colors.toml').strip(), flush=True)
-for name, edition in (('standard', 'standard'), ('install', 'admin')):
-    if name in names:
-        # The release zip from scripts/package.py, unzipped to <guest>\<edition>.
-        archive = ROOT / 'dist' / f'OmarchyOverlay-{version}-{edition}.zip'
-        if not archive.is_file():
-            raise SystemExit(f'{archive} is missing; run scripts/package.py first.')
-        target = args.guest + '\\' + edition
-        print(vm('push', str(archive), target + '.zip').strip(), flush=True)
-        vm('ps', f'Remove-Item -Recurse -Force -LiteralPath {quote(target)} -ErrorAction SilentlyContinue;'
-                 f'Expand-Archive -Force -LiteralPath {quote(target + ".zip")} -DestinationPath {quote(target)}')
+if not shell:
+    print(vm('push', str(args.exe), args.guest + r'\OmarchyOverlay.exe').strip(), flush=True)
+    # 0.19: every report records the SHA256 of the exe it tested, checked on the guest's copy.
+    exe_sha256 = hashlib.sha256(args.exe.read_bytes()).hexdigest()
+    guest_sha256 = vm('ps', f"(Get-FileHash -Algorithm SHA256 -LiteralPath {quote(args.guest + chr(92) + 'OmarchyOverlay.exe')}).Hash").strip().lower()
+    if guest_sha256 != exe_sha256:
+        raise SystemExit(f'The guest exe ({guest_sha256}) is not the one pushed ({exe_sha256}).')
+    # Suites that run from the guest root expect local config.json mode; a profile left beside the
+    # exe (for example by a manual probe) silently switches them to portable-profile mode.
+    stray = args.guest + r'\overlay-profile.json'
+    print(vm('ps', f"if(Test-Path -LiteralPath {quote(stray)}){{Remove-Item -LiteralPath {quote(stray)};'Removed a stray overlay-profile.json from the test folder.'}}").strip(), flush=True)
+    if 'tray' in names:
+        print(vm('push', str(ROOT / 'profiles/overlay-profile.sample.json'), args.guest + r'\tray-example.json').strip(), flush=True)
+    if 'themes' in names:
+        # An Omarchy-style theme folder (no wallpapers in the repo); the fixture removes it.
+        folder = args.guest + r'\config\themes\neon-ridge'
+        vm('ps', f'New-Item -ItemType Directory -Force {quote(folder + chr(92) + "backgrounds")}|Out-Null')
+        print(vm('push', str(ROOT / 'themes/omarchy/neon-ridge.toml'), folder + r'\colors.toml').strip(), flush=True)
+    for name, edition in (('standard', 'standard'), ('install', 'admin')):
+        if name in names:
+            # The release zip from scripts/package.py, unzipped to <guest>\<edition>.
+            archive = ROOT / 'dist' / f'OmarchyOverlay-{version}-{edition}.zip'
+            if not archive.is_file():
+                raise SystemExit(f'{archive} is missing; run scripts/package.py first.')
+            target = args.guest + '\\' + edition
+            print(vm('push', str(archive), target + '.zip').strip(), flush=True)
+            vm('ps', f'Remove-Item -Recurse -Force -LiteralPath {quote(target)} -ErrorAction SilentlyContinue;'
+                     f'Expand-Archive -Force -LiteralPath {quote(target + ".zip")} -DestinationPath {quote(target)}')
 (ROOT / 'dist').mkdir(exist_ok=True)
 for name in names:
     script = args.guest + '\\windows-' + name + '.ps1'
@@ -86,7 +97,8 @@ for name in names:
     # Suites that switch layout leave a per-desktop layout choice behind, which would override the
     # layout the next suite sets. Assumes the test user's profile is C:\Users\<user>.
     choices = rf"C:\Users\{os.environ.get('OVERLAY_VM_USER', 'tester')}\AppData\Local\OmarchyOverlay\workspace-layouts.json"
-    vm('ps', f'if(Test-Path -LiteralPath {quote(choices)}){{Remove-Item -LiteralPath {quote(choices)}}}')
+    if not shell:
+        vm('ps', f'if(Test-Path -LiteralPath {quote(choices)}){{Remove-Item -LiteralPath {quote(choices)}}}')
     started = time.monotonic()
     task = vm('interactive', script, *(['--elevated'] if name == 'install' else [])).strip()
     print(task, flush=True)
@@ -118,8 +130,9 @@ for name in names:
             if name == 'themes':
                 for theme in ('tokyo-night', 'catppuccin-latte', 'neon-ridge'):
                     vm('pull', args.guest + rf'\theme-{theme}.png', str(ROOT / 'dist' / f'theme-{theme}.png'))
-            rows.append({'name': 'Executable tested (information)', 'passed': True,
-                         'detail': 'OmarchyOverlay.exe SHA256 ' + exe_sha256})
+            if not shell:
+                rows.append({'name': 'Executable tested (information)', 'passed': True,
+                             'detail': 'OmarchyOverlay.exe SHA256 ' + exe_sha256})
             local.write_text(json.dumps(rows, indent=1) + '\n', encoding='utf-8')
             if failures:
                 raise SystemExit(1)

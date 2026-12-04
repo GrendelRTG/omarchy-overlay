@@ -5,7 +5,9 @@
 //! Only fonts it adds are journaled, and only those are removed again by Remove, on exit
 //! and after a crash; a font the user already had is never touched.
 use super::*;
+use crate::font_files::{file_name, picked_files, value_name};
 use windows_sys::Win32::System::Registry::*;
+use windows_sys::Win32::UI::Controls::Dialogs::*;
 
 const RECORD: &str = "fonts-installed-restore.json";
 const KEY: &str = "Software\\Microsoft\\Windows NT\\CurrentVersion\\Fonts";
@@ -144,4 +146,73 @@ pub(super) unsafe fn remove(directory: &Path) -> Result<(), String> {
         log("Some fonts were in use; their files are deleted on the next Remove.");
         write_json_atomic(&directory.join(RECORD), &left)
     }
+}
+
+/// Shell mode's Install > Font: the font files the user picks. None when cancelled.
+pub(super) unsafe fn pick(owner: HWND) -> Result<Option<Vec<String>>, String> {
+    let mut buffer = vec![0u16; 32768];
+    let filter = wide("Fonts (*.ttf;*.otf;*.ttc)\0*.ttf;*.otf;*.ttc\0");
+    let title = wide("Choose fonts to install");
+    let mut dialog: OPENFILENAMEW = zeroed();
+    dialog.lStructSize = size_of::<OPENFILENAMEW>() as u32;
+    dialog.hwndOwner = owner;
+    dialog.lpstrFile = buffer.as_mut_ptr();
+    dialog.nMaxFile = buffer.len() as u32;
+    dialog.lpstrFilter = filter.as_ptr();
+    dialog.lpstrTitle = title.as_ptr();
+    dialog.Flags = OFN_ALLOWMULTISELECT | OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_DONTADDTORECENT;
+    if GetOpenFileNameW(&mut dialog) != 0 {
+        return Ok(Some(picked_files(&buffer)));
+    }
+    match CommDlgExtendedError() {
+        0 => Ok(None),
+        FNERR_BUFFERTOOSMALL => Err("Too many fonts were picked at once. Pick fewer.".into()),
+        _ => Err("Windows could not open the file picker.".into()),
+    }
+}
+
+/// Installs the user's own font files for this user: copies each into the per-user fonts
+/// folder and lists it under HKCU, so apps see it without a sign-out. These are not
+/// journaled; Remove only ever removes the bundled fonts. Returns the installed file
+/// names and the skipped ones as "name: reason". A font whose copy or listing fails is
+/// not left behind, so no value exists without its file.
+pub(super) unsafe fn install_user_fonts(files: &[String]) -> (Vec<String>, Vec<String>) {
+    let (mut installed, mut skipped) = (vec![], vec![]);
+    let (Some(target), Ok(key)) = (folder(), open()) else {
+        let why = "the per-user font list is unavailable";
+        return (installed, files.iter().map(|f| format!("{}: {why}", file_name(f))).collect());
+    };
+    let _ = fs::create_dir_all(&target);
+    for file in files {
+        let name = file_name(file);
+        let Some(value) = value_name(file) else {
+            skipped.push(format!("{name}: not a font file"));
+            continue;
+        };
+        let path = target.join(name);
+        // A loaded font file cannot be overwritten, and a listed value is not ours to replace.
+        // This also catches two picks that share a name, as the first copy is already there.
+        if path.exists() || has_value(&key, &value) {
+            skipped.push(format!("{name}: already installed"));
+            continue;
+        }
+        if let Err(error) = fs::copy(file, &path) {
+            let _ = fs::remove_file(&path);
+            skipped.push(format!("{name}: {error}"));
+            continue;
+        }
+        let text = wide(&path.to_string_lossy());
+        let status = RegSetValueExW(key.0, wide(&value).as_ptr(), 0, REG_SZ, text.as_ptr().cast(), (text.len() * 2) as u32);
+        if status != ERROR_SUCCESS {
+            let _ = fs::remove_file(&path);
+            skipped.push(format!("{name}: Windows did not allow it ({status})"));
+            continue;
+        }
+        AddFontResourceW(text.as_ptr());
+        installed.push(name.to_string());
+    }
+    if !installed.is_empty() {
+        announce();
+    }
+    (installed, skipped)
 }
