@@ -962,6 +962,7 @@ unsafe fn open_here(path: &Path, arguments: &str, directory: Option<&Path>) -> b
     (crate::binds::shell_mode() && open_with_host(path, arguments)) || shell_direct(path, arguments, directory)
 }
 unsafe fn shell_direct(path: &Path, arguments: &str, directory: Option<&Path>) -> bool {
+    crate::fresh_path::refresh();
     let directory = directory.map(|p| wide(&p.to_string_lossy()));
     let arguments_wide = wide(arguments);
     let result = ShellExecuteW(

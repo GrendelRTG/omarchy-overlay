@@ -29,6 +29,8 @@ mod frame_colors;
 #[cfg(any(windows, test))]
 mod font_files;
 #[cfg(any(windows, test))]
+mod fresh_path;
+#[cfg(any(windows, test))]
 mod font_names;
 #[cfg(any(windows, test))]
 mod install;
