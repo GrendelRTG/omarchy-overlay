@@ -1,7 +1,7 @@
 # Omarchy Overlay: Omarchy's bash setup, for PowerShell 7. Starship draws the prompt,
 # zoxide remembers folders for cd, eza lists files and fzf finds them.
-# Omarchy Overlay writes this file; Setup > Shell > Remove takes it out again, and
-# edits here are overwritten. Put your own aliases in your PowerShell profile instead.
+# Omarchy Overlay writes this file, so edits here are overwritten: put your own aliases
+# in your PowerShell profile instead. Appearance > PowerShell setup > Remove takes it out.
 
 $env:STARSHIP_CONFIG = Join-Path $PSScriptRoot 'starship.toml'
 if (Get-Command starship -ErrorAction Ignore) {
