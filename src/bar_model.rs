@@ -454,6 +454,75 @@ pub fn arrange(width: i32, spacing: i32, sections: [Vec<Item>; 3]) -> Vec<Slot> 
     l.extend(r);
     l
 }
+/// Shell mode: the bar actions whose Windows panels need Explorer go to the overlay's own
+/// (209 opens the notification list).
+pub fn shell_action(action: usize) -> usize {
+    match action {
+        91 => 209,
+        94 => 92,
+        96 => 0,
+        other => other,
+    }
+}
+/// Whether the bar may hide Explorer's taskbar and replay `taskbar-restore.json`. Not in
+/// shell mode: the host's taskbar never reports auto-hide, and the record belongs to
+/// Explorer's next session.
+pub fn taskbar_recovery(shell_mode: bool) -> bool {
+    !shell_mode
+}
+/// Whether windows stay where they are tiled when the overlay exits for `exit_reason`
+/// (4 is the menu's Restart): only in shell mode, where the new copy adopts the
+/// placement record as its originals instead of restoring and tiling again.
+pub fn keep_placements(shell_mode: bool, exit_reason: u8) -> bool {
+    shell_mode && exit_reason == 4
+}
+/// Whether the exiting copy puts a window back at its original placement. A shell-mode
+/// Restart (`keep`) leaves windows for the new copy, parked ones too once the hand-off
+/// telling it their workspaces is written; without it they would stay off screen.
+pub fn restores_on_exit(keep: bool, parked: bool, handed_off: bool) -> bool {
+    !(keep && (handed_off || !parked))
+}
+/// What a shell-mode Restart hands the new copy besides the placement record: the
+/// workspace shown, each monitor's (per-monitor workspaces) and the parked windows'.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Handoff {
+    pub workspace: usize,
+    pub monitors: Vec<(isize, usize)>,
+    pub parked: Vec<HandedPark>,
+}
+/// A parked window: its workspace, where it returns to, and whether its placement record
+/// was made for parking (it goes when the window returns).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HandedPark {
+    pub window: isize,
+    pub workspace: usize,
+    pub rect: [i32; 4],
+    pub fresh: bool,
+}
+impl Handoff {
+    /// The hand-off the new copy can use: only windows it adopted, parked for a workspace
+    /// that exists and is not the one shown (with one workspace for every monitor, as
+    /// which monitor shows which is not known here). None when the shown one does not exist.
+    pub fn usable(mut self, adopted: impl Fn(isize) -> bool, limit: usize) -> Option<Self> {
+        if self.workspace >= limit {
+            return None;
+        }
+        let shown = (self.monitors.is_empty()).then_some(self.workspace);
+        self.monitors.retain(|&(_, workspace)| workspace < limit);
+        self.parked.retain(|p| adopted(p.window) && p.workspace < limit && Some(p.workspace) != shown);
+        Some(self)
+    }
+}
+/// Shell mode's tray icons on the bar: icon `i` has action `TRAY_ICON + i`, the "+N" item
+/// `TRAY_MORE`. Both lie outside the task buttons' `2000..=10000`.
+pub const TRAY_ICON: usize = 20000;
+pub const TRAY_MORE: usize = 20999;
+/// The tray entry an inline icon's action stands for.
+pub fn tray_index(action: usize) -> Option<usize> {
+    (TRAY_ICON..TRAY_MORE).contains(&action).then(|| action - TRAY_ICON)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -655,6 +724,7 @@ impl Module {
     }
     pub fn description(self) -> &'static str {
         match self {
+            Self::SystemTray if crate::binds::shell_mode() => "Tray icons of running apps. Click an icon to open its app, right-click for its menu.",
             Self::SystemTray => "Open Windows’ original hidden tray icons and app menus. Icons pinned on the Windows taskbar remain there.",
             Self::AppDrawer => "Open the window drawer without showing running-app buttons.",
             Self::Tasks => "Show running-app buttons. Add the drawer separately if wanted.",
@@ -926,5 +996,55 @@ mod style_tests {
         assert_eq!(c.task_buttons, d.task_buttons);
         assert_eq!(c.all_display(), Some(DisplayMode::Text));
         assert_eq!(c.clock_format, "24h");
+    }
+    #[test]
+    fn shell_mode_routes_dead_windows_panels() {
+        assert_eq!(shell_action(91), 209);
+        assert_eq!(shell_action(94), 92);
+        assert_eq!(shell_action(96), 0);
+        assert_eq!(shell_action(92), 92);
+    }
+    #[test]
+    fn shell_mode_leaves_the_taskbar_record_alone() {
+        assert!(!taskbar_recovery(true));
+        assert!(taskbar_recovery(false));
+    }
+    #[test]
+    fn only_a_shell_mode_restart_keeps_placements() {
+        assert!(keep_placements(true, 4));
+        assert!(!keep_placements(false, 4));
+        assert!(!keep_placements(true, 0));
+    }
+    #[test]
+    fn a_shell_restart_hands_parked_windows_over() {
+        // Restart with C (window 3) parked on workspace 2 while workspace 1 (index 0) shows.
+        assert!(!restores_on_exit(true, true, true));
+        assert!(restores_on_exit(true, true, false));
+        assert!(!restores_on_exit(true, false, false));
+        assert!(restores_on_exit(false, false, false));
+        let c = HandedPark { window: 3, workspace: 1, rect: [10, 20, 410, 320], fresh: false };
+        let gone = HandedPark { window: 9, ..c };
+        let shown = HandedPark { window: 4, workspace: 0, ..c };
+        let wild = HandedPark { window: 5, workspace: 99, ..c };
+        let text = serde_json::to_string(&Handoff { workspace: 0, monitors: vec![], parked: vec![c, gone, shown, wild] })
+            .unwrap();
+        let handoff: Handoff = serde_json::from_str(&text).unwrap();
+        let adopted = handoff.usable(|window| window != 9, 10).unwrap();
+        assert_eq!(adopted.workspace, 0);
+        assert_eq!(adopted.parked, vec![c]);
+        // Per-monitor workspaces: another monitor may show workspace 2 while C waits for it here.
+        let per_monitor = Handoff { workspace: 1, monitors: vec![(65537, 0), (65539, 1)], parked: vec![c] };
+        let adopted = per_monitor.usable(|_| true, 10).unwrap();
+        assert_eq!((adopted.monitors.len(), adopted.parked), (2, vec![c]));
+        let off_the_end = Handoff { workspace: 10, monitors: vec![], parked: vec![c] };
+        assert_eq!(off_the_end.usable(|_| true, 10), None);
+    }
+    #[test]
+    fn only_inline_tray_actions_name_an_entry() {
+        assert_eq!(tray_index(TRAY_ICON), Some(0));
+        assert_eq!(tray_index(TRAY_ICON + 7), Some(7));
+        assert_eq!(tray_index(TRAY_MORE), None);
+        assert_eq!(tray_index(2000), None);
+        assert_eq!(tray_index(usize::MAX), None);
     }
 }

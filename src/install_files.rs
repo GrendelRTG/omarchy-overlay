@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 pub const EXE: &str = "OmarchyOverlay.exe";
 pub const MANIFEST: &str = "install-manifest.txt";
 /// Files beside the exe in a release that the install copies when present.
-const EXTRAS: [&str; 3] = ["RECOVER.cmd", "README.txt", "LICENSE.txt"];
+const EXTRAS: [&str; 4] = ["RECOVER.cmd", "README.txt", "LICENSE.txt", "OmarchyShell.exe"];
 /// Folders beside the exe that the install copies whole: fonts, and the stock theme
 /// backgrounds as `themes/<id>/backgrounds/<picture>`.
 const SUBFOLDERS: [&str; 2] = ["fonts", "themes"];
@@ -210,7 +210,7 @@ fn same_content(a: &Path, b: &Path) -> bool {
     }
 }
 /// A free `<name>.install-old` name, replacing an earlier leftover when it can.
-fn aside_name(path: &Path) -> PathBuf {
+pub fn aside_name(path: &Path) -> PathBuf {
     let first = with_suffix(path, OLD);
     if !first.exists() || fs::remove_file(&first).is_ok() {
         return first;
@@ -361,6 +361,16 @@ pub fn in_folder(image: &Path, dir: &Path) -> bool {
         .is_some_and(|p| p.to_string_lossy().eq_ignore_ascii_case(&dir.to_string_lossy()))
 }
 
+/// The closing sentence of a message about an install or uninstall that stopped early.
+/// The uninstall turns shell mode off before it asks for administrator rights.
+pub fn unchanged_note(shell_turned_off: bool) -> &'static str {
+    if shell_turned_off {
+        "Shell mode was turned off; Windows will start Explorer at your next sign-in. Nothing else was changed."
+    } else {
+        "Nothing was changed."
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -445,6 +455,20 @@ mod tests {
         assert_eq!(fs::read_to_string(dir.join(EXE)).unwrap(), "v1");
         assert_eq!(manifest_version(&dir).as_deref(), Some("0.2.0"));
         assert_eq!(read_manifest(&dir).len(), 5);
+    }
+    #[test]
+    fn a_stopped_uninstall_says_when_shell_mode_was_turned_off() {
+        assert_eq!(unchanged_note(false), "Nothing was changed.");
+        assert!(unchanged_note(true).contains("Shell mode was turned off"));
+        assert!(!unchanged_note(true).contains("Nothing was changed"));
+    }
+    #[test]
+    fn an_install_copies_the_shell_host() {
+        let exe = release("v1", &[]);
+        fs::write(exe.with_file_name("OmarchyShell.exe"), "host").unwrap();
+        let dir = temp().join("OmarchyOverlay");
+        replace_files(&dir, &release_files(&exe), "0.2.0").unwrap();
+        assert!(names(&dir).contains(&"OmarchyShell.exe".to_string()));
     }
     #[test]
     fn theme_backgrounds_are_installed_with_their_folders() {

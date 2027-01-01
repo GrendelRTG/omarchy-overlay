@@ -2464,7 +2464,7 @@ impl App {
                         Ok(())
                     }
                     "target" => {
-                        let count = native_status::wallpaper_monitors().map_or(0, |m| m.len());
+                        let count = appearance_effects::wallpaper_monitors().map_or(0, |m| m.len());
                         self.wallpaper_target = (self.wallpaper_target + 1) % (count + 1);
                         Ok(())
                     }

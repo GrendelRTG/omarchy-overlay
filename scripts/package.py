@@ -73,11 +73,15 @@ Example config files are in config\\examples.
 def build(exe: Path, out: Path, pictures: list[tuple[Path, str]] = ()) -> list[Path]:
     version = tomllib.loads((ROOT / 'Cargo.toml').read_text())['package']['version']
     out.mkdir(parents=True, exist_ok=True)
+    host = exe.with_name('OmarchyShell.exe')
+    if not host.is_file():
+        sys.exit(f'{host} is missing: build both programs before packaging')
     zips = []
     for edition in ('standard', 'admin'):
         path = out / f'OmarchyOverlay-{version}-{edition}.zip'
         with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as z:
             z.write(exe, 'OmarchyOverlay.exe')
+            z.write(host, 'OmarchyShell.exe')
             z.write(ROOT / 'RECOVER.cmd', 'RECOVER.cmd')
             z.write(ROOT / 'LICENSE', 'LICENSE.txt')
             readme = README[edition].format(version=version).replace('\n', '\r\n')
@@ -108,19 +112,22 @@ def selftest() -> None:
         temp = Path(temp)
         exe = temp / 'OmarchyOverlay.exe'
         exe.write_bytes(b'MZ dummy exe')
+        (temp / 'OmarchyShell.exe').write_bytes(b'MZ dummy host')
         standard, admin = build(exe, temp / 'dist')
         version = tomllib.loads((ROOT / 'Cargo.toml').read_text())['package']['version']
         assert standard.name == f'OmarchyOverlay-{version}-standard.zip', standard.name
         assert admin.name == f'OmarchyOverlay-{version}-admin.zip', admin.name
         names = {z: set(zipfile.ZipFile(z).namelist()) for z in (standard, admin)}
-        common = {'OmarchyOverlay.exe', 'RECOVER.cmd', 'README.txt', 'LICENSE.txt',
+        common = {'OmarchyOverlay.exe', 'OmarchyShell.exe', 'RECOVER.cmd', 'README.txt', 'LICENSE.txt',
                   'fonts/JetBrainsMonoNerdFont-Regular.ttf', 'config/examples/binds.conf'}
         assert common <= names[standard], common - names[standard]
         assert common <= names[admin], common - names[admin]
         assert not {'INSTALL.cmd', 'edition-admin'} & names[standard], names[standard]
         assert names[admin] - names[standard] == {'INSTALL.cmd', 'edition-admin'}, names[admin] - names[standard]
-        digest = lambda z: hashlib.sha256(zipfile.ZipFile(z).read('OmarchyOverlay.exe')).hexdigest()
-        assert digest(standard) == digest(admin) == hashlib.sha256(exe.read_bytes()).hexdigest()
+        digest = lambda z, name: hashlib.sha256(zipfile.ZipFile(z).read(name)).hexdigest()
+        assert digest(standard, 'OmarchyOverlay.exe') == digest(admin, 'OmarchyOverlay.exe') == hashlib.sha256(exe.read_bytes()).hexdigest()
+        host_sha = hashlib.sha256((temp / 'OmarchyShell.exe').read_bytes()).hexdigest()
+        assert digest(standard, 'OmarchyShell.exe') == digest(admin, 'OmarchyShell.exe') == host_sha
         assert zipfile.ZipFile(admin).read('edition-admin') == b''
         readme = lambda z: zipfile.ZipFile(z).read('README.txt').decode()
         assert 'Standard' in readme(standard) and 'INSTALL.cmd' not in readme(standard)
