@@ -68,7 +68,8 @@
         { "label": "Tiling", "icon": "F00A", "command": "action toggle-tiling" },
         { "label": "Top bar", "icon": "F035C", "command": "toggle-bar" },
         { "label": "Pause Omarchy Overlay keys", "icon": "F04C", "command": "pause-keys" },
-        { "label": "Night light", "icon": "F186", "command": "settings nightlight" }
+        { "label": "Night light", "icon": "F186", "command": "settings nightlight" },
+        { "label": "Shell mode", "icon": "F108", "command": "toggle-shell" }
       ]
     },
     {

@@ -151,7 +151,7 @@ impl App {
                     62 => self.set_taskbar_policy("hidden"),
                     70 => self.show_app_rules(),
                     71 => self.show_bar_editor(),
-                    72 => self.queue_system_action(4),
+                    72 => self.open_notifications(),
                     73 => self.queue_system_action(3),
                     74 => {
                         shell(Path::new("ms-settings:display"), "");

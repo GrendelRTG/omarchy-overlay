@@ -167,6 +167,7 @@ pub(super) fn load() -> Loaded {
     let binds = read(&folder, "binds.conf", &mut errors)
         .and_then(|text| binds::parse(&text).map_err(|e| errors.push(e)).ok())
         .unwrap_or_else(binds::defaults);
+    let binds = if binds::shell_mode() { binds::with_shell_defaults(binds) } else { binds };
     let menus = read(&folder, "menu.json", &mut errors)
         .and_then(|text| menu_model::parse(&text).map_err(|e| errors.push(e)).ok())
         .unwrap_or_else(menu_model::defaults);

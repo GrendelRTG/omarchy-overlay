@@ -1,4 +1,5 @@
 use super::*;
+use windows_sys::Win32::System::Threading::GetExitCodeProcess;
 pub(super) const INSTANCE: &str = "Local\\OmarchyOverlay.0.1";
 pub(super) struct Lock(HANDLE);
 impl Lock {
@@ -29,6 +30,9 @@ struct Position {
     hwnd: usize,
     pid: u32,
     marker: usize,
+    // Only written mid-adoption, so a finished record reads as before in older copies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    previous: Option<usize>,
     normal: [i32; 4],
     flags: u32,
     show: u32,
@@ -55,6 +59,7 @@ pub(super) fn save_positions(
             hwnd: hwnd as usize,
             pid: s.pid,
             marker: s.marker,
+            previous: s.previous,
             normal: [
                 s.normal_screen.left,
                 s.normal_screen.top,
@@ -69,10 +74,11 @@ pub(super) fn save_positions(
         .collect();
     write_json_atomic(&path, &records)
 }
-unsafe fn recover_positions(directory: &Path) -> Result<usize, String> {
+/// The placement record as each window's original placement; empty when there is none.
+unsafe fn read_positions(directory: &Path) -> Result<Vec<(isize, Saved)>, String> {
     let path = position_path(directory);
     if !path.exists() {
-        return Ok(0);
+        return Ok(vec![]);
     }
     let records: Vec<Position> = serde_json::from_str(&profile::read_text(&path)?)
         .map_err(|e| format!("Invalid placement recovery data: {e}"))?;
@@ -93,8 +99,7 @@ unsafe fn recover_positions(directory: &Path) -> Result<usize, String> {
     }) {
         return Err("Invalid saved window placement; records retained.".into());
     }
-    let count = records.len();
-    let mut remaining = HashMap::new();
+    let mut found = vec![];
     for record in records {
         let mut placement: WINDOWPLACEMENT = zeroed();
         placement.length = size_of::<WINDOWPLACEMENT>() as u32;
@@ -112,6 +117,7 @@ unsafe fn recover_positions(directory: &Path) -> Result<usize, String> {
             placement,
             pid: record.pid,
             marker: record.marker,
+            previous: record.previous,
             normal_screen: RECT {
                 left: record.normal[0],
                 top: record.normal[1],
@@ -119,8 +125,17 @@ unsafe fn recover_positions(directory: &Path) -> Result<usize, String> {
                 bottom: record.normal[3],
             },
         };
-        if !saved.restore(record.hwnd as HWND) {
-            remaining.insert(record.hwnd as isize, saved);
+        found.push((record.hwnd as isize, saved));
+    }
+    Ok(found)
+}
+unsafe fn recover_positions(directory: &Path) -> Result<usize, String> {
+    let records = read_positions(directory)?;
+    let count = records.len();
+    let mut remaining = HashMap::new();
+    for (key, saved) in records {
+        if !saved.restore(key as HWND) {
+            remaining.insert(key, saved);
         }
     }
     save_positions(directory, &remaining)?;
@@ -130,6 +145,36 @@ unsafe fn recover_positions(directory: &Path) -> Result<usize, String> {
         Err("Some windows did not respond to placement recovery. Records kept for retry.".into())
     }
 }
+/// After a shell-mode Restart the windows are still tiled: take the record over as this
+/// copy's originals instead of restoring it. Each window's marks move to this process, so
+/// the scrolling layout and groups treat its hidden windows as their own.
+pub(super) unsafe fn adopt_positions(directory: &Path) -> Result<HashMap<isize, Saved>, String> {
+    let me = GetCurrentProcessId() as usize;
+    let mut adopted = HashMap::new();
+    for (key, mut saved) in read_positions(directory)? {
+        // A window closed since the old copy exited; recovery would skip it as well.
+        if saved.matches(key as HWND) {
+            // A record left by a crash mid-adoption may name the older owner as previous.
+            let old = GetPropW(key as HWND, wide(PLACEMENT_OWNER).as_ptr()) as usize;
+            saved.previous = Some(old);
+            saved.marker = me;
+            adopted.insert(key, saved);
+        }
+    }
+    // The record names both owners first: a crash before every mark moves still matches each window.
+    save_positions(directory, &adopted)?;
+    for (&key, saved) in adopted.iter_mut() {
+        let hwnd = key as HWND;
+        let old = saved.previous.take().unwrap_or(me);
+        if SetPropW(hwnd, wide(PLACEMENT_OWNER).as_ptr(), me as HANDLE) == 0 {
+            saved.marker = old;
+        } else if GetPropW(hwnd, wide(scrolling_runtime::HIDDEN).as_ptr()) as usize == old {
+            SetPropW(hwnd, wide(scrolling_runtime::HIDDEN).as_ptr(), me as HANDLE);
+        }
+    }
+    save_positions(directory, &adopted)?;
+    Ok(adopted)
+}
 #[derive(Default, Serialize)]
 pub(super) struct Report {
     pub placement_records: usize,
@@ -137,9 +182,10 @@ pub(super) struct Report {
     pub taskbar_recovered: bool,
     pub errors: Vec<String>,
 }
-pub(super) unsafe fn recover(directory: &Path) -> Report {
+/// `keep_placements` leaves the placement record for a copy that adopts it after a Restart.
+pub(super) unsafe fn recover(directory: &Path, keep_placements: bool) -> Report {
     let pending = directory.join("tray-popup-restore.json").exists()
-        || position_path(directory).exists()
+        || (!keep_placements && position_path(directory).exists())
         || directory.join("opacity-restore.json").exists()
         || directory.join("taskbar-restore.json").exists()
         || directory.join("taskbar-visibility-restore.json").exists()
@@ -163,9 +209,11 @@ pub(super) unsafe fn recover(directory: &Path) -> Report {
     if let Err(e) = tray_popup::recover(directory) {
         report.errors.push(e);
     }
-    match recover_positions(directory) {
-        Ok(count) => report.placement_records = count,
-        Err(e) => report.errors.push(e),
+    if !keep_placements {
+        match recover_positions(directory) {
+            Ok(count) => report.placement_records = count,
+            Err(e) => report.errors.push(e),
+        }
     }
     window_actions::unpop_all();
     if let Err(error) = window_theme::recover(directory) {
@@ -239,6 +287,7 @@ pub(super) unsafe fn watchdog(pid: u32, created: u64, directory: &Path) {
         0,
         pid,
     );
+    let mut restarted = false;
     if !process.is_null() {
         if creation_time(process) != Some(created) {
             CloseHandle(process);
@@ -254,6 +303,9 @@ pub(super) unsafe fn watchdog(pid: u32, created: u64, directory: &Path) {
             CloseHandle(ready);
         }
         WaitForSingleObject(process, INFINITE);
+        let mut code = 0;
+        restarted = GetExitCodeProcess(process, &mut code) != 0
+            && code as i32 == App::RESTART_EXIT_CODE;
         CloseHandle(process);
     }
     let Ok(_lock) = Lock::acquire() else {
@@ -268,6 +320,10 @@ pub(super) unsafe fn watchdog(pid: u32, created: u64, directory: &Path) {
         CloseHandle(instance);
         return;
     }
-    recover(directory);
+    // After a shell-mode Restart the windows stay tiled for the new copy to adopt.
+    recover(
+        directory,
+        crate::bar_model::keep_placements(crate::binds::shell_mode(), if restarted { 4 } else { 0 }),
+    );
     CloseHandle(instance);
 }

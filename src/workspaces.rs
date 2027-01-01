@@ -25,6 +25,9 @@ const MOVE: u32 = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
 unsafe fn parked_monitor(parked: &Parked) -> isize {
     MonitorFromRect(&parked.rect, MONITOR_DEFAULTTONEAREST) as isize
 }
+fn handoff_path(directory: &Path) -> PathBuf {
+    directory.join("workspace-handoff.json")
+}
 impl App {
     /// Parks one window for `workspace`. False when the window is not one the overlay may move.
     unsafe fn park(&mut self, hwnd: HWND, workspace: usize) -> bool {
@@ -275,6 +278,52 @@ impl App {
         self.dirty = true;
         self.tick();
         bar::poll();
+    }
+    /// A shell-mode Restart: writes the workspaces for the new copy, so parked windows can
+    /// stay parked. False when it could not, and they must go back on screen.
+    pub(super) fn hand_off_workspaces(&self) -> bool {
+        let parked = self.parked.iter().map(|(&window, p)| crate::bar_model::HandedPark {
+            window,
+            workspace: p.workspace,
+            rect: [p.rect.left, p.rect.top, p.rect.right, p.rect.bottom],
+            fresh: p.fresh,
+        });
+        let handoff = crate::bar_model::Handoff {
+            workspace: self.workspace,
+            monitors: self.monitor_workspace.iter().map(|(&m, &w)| (m, w)).collect(),
+            parked: parked.collect(),
+        };
+        write_json_atomic(&handoff_path(&self.directory), &handoff).map_err(|e| log(&e)).is_ok()
+    }
+    /// After a shell-mode Restart (`keep`): takes over the old copy's workspaces and parked
+    /// windows. Any other start only removes a hand-off left behind. A window the hand-off
+    /// does not name is tiled on the shown workspace, so none stays off screen.
+    pub(super) unsafe fn adopt_workspaces(&mut self, keep: bool) {
+        let path = handoff_path(&self.directory);
+        if !path.exists() {
+            return;
+        }
+        let text = profile::read_text(&path);
+        if let Err(error) = fs::remove_file(&path) {
+            log(&error.to_string());
+        }
+        let Some(handoff) = text
+            .ok()
+            .filter(|_| keep)
+            .and_then(|text| serde_json::from_str::<crate::bar_model::Handoff>(&text).map_err(|e| log(&e.to_string())).ok())
+            .and_then(|handoff| handoff.usable(|window| self.saved.contains_key(&window), crate::desktops::LIMIT))
+        else {
+            return;
+        };
+        self.workspace = handoff.workspace;
+        crate::desktops::select_quiet(handoff.workspace);
+        self.monitor_workspace = handoff.monitors.into_iter().collect();
+        for p in handoff.parked {
+            let [left, top, right, bottom] = p.rect;
+            let rect = RECT { left, top, right, bottom };
+            self.parked.insert(p.window, Parked { workspace: p.workspace, rect, fresh: p.fresh });
+        }
+        self.report_occupied();
     }
     /// Tiling stopped: the journal has just put every window back.
     pub(super) fn forget_workspaces(&mut self) {

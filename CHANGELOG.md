@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- New, experimental: shell mode. `OmarchyShell.exe` replaces Explorer as your
+  account's Windows shell, starts the overlay, draws the wallpaper and hands the
+  overlay's bar the screen edge. Turn it on or off with **Trigger > Toggle > Shell
+  mode** (the new `toggle-shell` command) or, in the Admin edition,
+  `INSTALL.cmd --shell`. `RECOVER.cmd` and `OmarchyOverlay.exe --recover` give
+  Explorer back. Settings and Store apps start Explorer for you while they are
+  open. See Shell mode in the README.
+- New: in shell mode the bar shows the tray icons and Windows notifications,
+  including tray balloons in the notification list.
+- New: the `install-font` command installs a font (a file picker in shell mode,
+  Windows Settings otherwise).
+- Fixed: holding a volume shortcut now repeats.
 - Added: **Appearance > PowerShell setup** installs PowerShell 7, starship,
   zoxide, eza, fzf and bat with winget (no administrator needed) and adds
   Omarchy's prompt and aliases to PowerShell 7 with one profile line that
