@@ -198,6 +198,15 @@ $local=Split-Path $configPath
 $terminalPath=Join-Path (Split-Path $local) 'Microsoft\Windows Terminal\Fragments\OmarchyOverlay\appearance.json'
 $terminalBefore=if(Test-Path $terminalPath){[IO.File]::ReadAllText($terminalPath)}else{$null}
 $wallpaperBefore=[Desktop]::Wallpaper()
+# Windows can report its own cache file, which the next wallpaper overwrites. The overlay then restores
+# a copy it took first, so the picture has to match instead of the path.
+$wallpaperCached=$wallpaperBefore -and (Split-Path $wallpaperBefore -Leaf) -eq 'TranscodedWallpaper'
+$wallpaperHash=if($wallpaperCached){(Get-FileHash -LiteralPath $wallpaperBefore).Hash}else{$null}
+function Original-Wallpaper{
+ $now=[Desktop]::Wallpaper()
+ if(-not $wallpaperCached){return $now -eq $wallpaperBefore}
+ $now -eq "$local\wallpaper-original.jpg" -and (Get-FileHash -LiteralPath $now).Hash -eq $wallpaperHash
+}
 try {
  [void][Desktop]::SetProcessDpiAwarenessContext([IntPtr](-4))
  Check 'No controller to disturb' ([Desktop]::MainWindow() -eq [IntPtr]::Zero)
@@ -275,7 +284,7 @@ try {
  Capture $appearance 'appearance-profiles.png'
  # Sent, not posted: restore ends with the Terminal fragment after slow color broadcasts.
  [void][Desktop]::SendMessage($appearance,0x0111,[IntPtr]817,[IntPtr]::Zero);Wait-Desktop 650
- Check 'Restore returns the original wallpaper' ([Desktop]::Wallpaper() -eq $wallpaperBefore) "now '$([Desktop]::Wallpaper())', before '$wallpaperBefore', status '$([Desktop]::ControlText($appearance,819))'"
+ Check 'Restore returns the original wallpaper' (Original-Wallpaper) "now '$([Desktop]::Wallpaper())', before '$wallpaperBefore', status '$([Desktop]::ControlText($appearance,819))'"
  Check 'Restore returns the original fragment or removes only its new file' ($(if($null -eq $terminalBefore){-not (Test-Path $terminalPath)}else{[IO.File]::ReadAllText($terminalPath) -eq $terminalBefore}))
  Check 'Successful appearance restore clears its journals' (-not (Test-Path "$local\wallpaper-restore.json") -and -not (Test-Path "$local\terminal-appearance-restore.json"))
  Click $appearance 816
@@ -292,7 +301,7 @@ try {
  $app.Kill();[void]$app.WaitForExit(5000);$app=$null
  $until=[DateTime]::UtcNow.AddSeconds(12)
  do{Wait-Desktop 250}while(((Test-Path "$local\wallpaper-restore.json") -or (Test-Path "$local\terminal-appearance-restore.json")) -and [DateTime]::UtcNow -lt $until)
- Check 'Recovery guard restores wallpaper after controller termination' ([Desktop]::Wallpaper() -eq $wallpaperBefore)
+ Check 'Recovery guard restores wallpaper after controller termination' (Original-Wallpaper)
  Check 'Recovery guard restores the optional Terminal fragment after termination' ($(if($null -eq $terminalBefore){-not (Test-Path $terminalPath)}else{[IO.File]::ReadAllText($terminalPath) -eq $terminalBefore}))
  $app=Start-Process "$root\OmarchyOverlay.exe" -PassThru;$main=Wait-Panel 'OmarchyOverlay.Main'
  Click $main 8;Click ([Desktop]::Appearance()) 38;$appearance=Wait-Panel 'OmarchyOverlay.AppearanceProfiles'
@@ -300,7 +309,7 @@ try {
  [void][Desktop]::PostMessage($main,0x312,[IntPtr]105,[IntPtr]::Zero)
  $until=[DateTime]::UtcNow.AddSeconds(8)
  do{Wait-Desktop 100}while(-not $app.HasExited -and [DateTime]::UtcNow -lt $until)
- Check 'Normal exit restores optional wallpaper before the controller ends' ($app.HasExited -and [Desktop]::Wallpaper() -eq $wallpaperBefore)
+ Check 'Normal exit restores optional wallpaper before the controller ends' ($app.HasExited -and (Original-Wallpaper))
  Check 'Normal exit restores the optional Terminal fragment' ($(if($null -eq $terminalBefore){-not (Test-Path $terminalPath)}else{[IO.File]::ReadAllText($terminalPath) -eq $terminalBefore}))
 
 } catch{$results.Add(@{name='Appearance/actions harness';passed=$false;detail=$_.Exception.ToString()})}

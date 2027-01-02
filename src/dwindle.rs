@@ -11,17 +11,21 @@ enum Node {
     },
 }
 #[derive(Clone, Default, Debug)]
-pub struct Tree(Option<Node>);
+pub struct Tree {
+    root: Option<Node>,
+    /// Full-screen windows. They keep their place in the tree but take no room until they return.
+    held: Vec<isize>,
+}
 impl Node {
-    fn prune(self, keys: &[isize]) -> Option<Self> {
+    fn prune(self, keep: &impl Fn(isize) -> bool) -> Option<Self> {
         match self {
-            Self::Leaf(key) => keys.contains(&key).then_some(Self::Leaf(key)),
+            Self::Leaf(key) => keep(key).then_some(Self::Leaf(key)),
             Self::Split {
                 vertical,
                 ratio,
                 a,
                 b,
-            } => match (a.prune(keys), b.prune(keys)) {
+            } => match (a.prune(keep), b.prune(keep)) {
                 (Some(a), Some(b)) => Some(Self::Split {
                     vertical,
                     ratio,
@@ -101,12 +105,23 @@ impl Node {
         }
     }
     fn contains(&self, key: isize) -> bool {
+        self.any(&|k| k == key)
+    }
+    fn any(&self, test: &impl Fn(isize) -> bool) -> bool {
         match self {
-            Self::Leaf(k) => *k == key,
-            Self::Split { a, b, .. } => a.contains(key) || b.contains(key),
+            Self::Leaf(key) => test(*key),
+            Self::Split { a, b, .. } => a.any(test) || b.any(test),
         }
     }
-    fn parent_change(&mut self, key: isize, flip: bool, delta: f64) -> bool {
+    fn first(&self) -> isize {
+        match self {
+            Self::Leaf(key) => *key,
+            Self::Split { a, .. } => a.first(),
+        }
+    }
+    /// Changes the split the user sees beside `key`, so a split whose other side only holds
+    /// full-screen windows is passed over.
+    fn parent_change(&mut self, key: isize, flip: bool, delta: f64, held: &[isize]) -> bool {
         match self {
             Self::Leaf(_) => false,
             Self::Split {
@@ -115,12 +130,15 @@ impl Node {
                 a,
                 b,
             } => {
-                if a.contains(key) && a.parent_change(key, flip, delta)
-                    || b.contains(key) && b.parent_change(key, flip, delta)
+                if a.contains(key) && a.parent_change(key, flip, delta, held)
+                    || b.contains(key) && b.parent_change(key, flip, delta, held)
                 {
                     return true;
                 }
-                if matches!(**a,Self::Leaf(k) if k==key) || matches!(**b,Self::Leaf(k) if k==key) {
+                let others = |node: &Self| node.any(&|k| k != key && !held.contains(&k));
+                if a.contains(key) && !others(a) && others(b)
+                    || b.contains(key) && !others(b) && others(a)
+                {
                     if flip {
                         *vertical = !*vertical;
                     } else {
@@ -157,8 +175,11 @@ impl Node {
                 a,
                 b,
             } => {
-                let x = a.adopt(rects)?;
-                let y = b.adopt(rects)?;
+                // A side with only full-screen windows has no rectangle; the ratio waits for it.
+                let (x, y) = match (a.adopt(rects), b.adopt(rects)) {
+                    (Some(x), Some(y)) => (x, y),
+                    (x, y) => return x.or(y),
+                };
                 *ratio = if *vertical {
                     x.w as f64 / (x.w + y.w) as f64
                 } else {
@@ -175,33 +196,58 @@ impl Node {
     }
 }
 impl Tree {
+    fn visible(&self) -> Option<Node> {
+        self.root.clone()?.prune(&|key| !self.held.contains(&key))
+    }
+    pub fn holds_any(&self, keys: impl IntoIterator<Item = isize>) -> bool {
+        let root = self.root.as_ref();
+        keys.into_iter().any(|key| root.is_some_and(|node| node.contains(key)))
+    }
     pub fn rects(&self, area: Rect, gap: i32) -> Vec<(isize, Rect)> {
         let Some(inner) = crate::layout::tile(area, 1, gap, 0.5).first().copied() else {
             return vec![];
         };
         let mut out = vec![];
-        if let Some(root) = &self.0 {
+        if let Some(root) = self.visible() {
             if !root.render(inner, gap, &mut out) {
                 return vec![];
             }
         }
         out
     }
-    pub fn sync(&mut self, keys: &[isize], focus: Option<isize>, area: Rect, gap: i32) {
-        self.0 = self.0.take().and_then(|node| node.prune(keys));
+    fn fits(&self, area: Rect, gap: i32) -> bool {
+        self.visible().is_none() || !self.rects(area, gap).is_empty()
+    }
+    /// `keys` are the windows to tile. `held` are the full-screen ones, which keep their place.
+    pub fn sync(&mut self, keys: &[isize], held: &[isize], focus: Option<isize>, area: Rect, gap: i32) {
+        let returned = std::mem::take(&mut self.held);
+        self.root = self
+            .root
+            .take()
+            .and_then(|node| node.prune(&|key| keys.contains(&key) || held.contains(&key)));
+        self.held = held.iter().copied().filter(|key| !keys.contains(key)).collect();
+        // Windows opened meanwhile may have left no room in a returning window's old place;
+        // it then enters like a new one.
+        if !self.fits(area, gap) {
+            self.root = self.root.take().and_then(|node| node.prune(&|key| !returned.contains(&key)));
+        }
         // If the work area shrank, rebuild rather than overlap windows or invent tiny panes.
-        if self.0.is_some() && self.rects(area, gap).is_empty() {
-            self.0 = None;
+        if !self.fits(area, gap) {
+            self.root = None;
         }
         for &key in keys {
-            if self.0.as_ref().is_some_and(|node| node.contains(key)) {
+            if self.root.as_ref().is_some_and(|node| node.contains(key)) {
                 continue;
             }
-            if self.0.is_none() {
-                self.0 = Some(Node::Leaf(key));
+            let Some(root) = &self.root else {
+                self.root = Some(Node::Leaf(key));
                 continue;
-            }
+            };
             let mut candidates = self.rects(area, gap);
+            if self.visible().is_none() {
+                // Every window here is full screen: the new one takes the other half of its tile.
+                candidates.push((root.first(), area));
+            }
             let focus = focus
                 .filter(|key| candidates.iter().any(|(k, _)| k == key))
                 .or_else(|| candidates.last().map(|(k, _)| *k));
@@ -221,7 +267,7 @@ impl Tree {
                 } else {
                     continue;
                 };
-                self.0.as_mut().unwrap().insert(target, key, vertical);
+                self.root.as_mut().unwrap().insert(target, key, vertical);
                 break;
             }
         }
@@ -229,9 +275,9 @@ impl Tree {
     pub fn change(&mut self, key: isize, flip: bool, delta: f64, area: Rect, gap: i32) -> bool {
         let mut next = self.clone();
         if !next
-            .0
+            .root
             .as_mut()
-            .is_some_and(|node| node.parent_change(key, flip, delta))
+            .is_some_and(|node| node.parent_change(key, flip, delta, &self.held))
             || next.rects(area, gap).is_empty()
         {
             return false;
@@ -240,12 +286,12 @@ impl Tree {
         true
     }
     pub fn swap(&mut self, x: isize, y: isize) {
-        if let Some(root) = &mut self.0 {
+        if let Some(root) = &mut self.root {
             root.swap(x, y);
         }
     }
     pub fn adopt(&mut self, rects: &[(isize, Rect)]) {
-        if let Some(root) = &mut self.0 {
+        if let Some(root) = &mut self.root {
             root.adopt(rects);
         }
     }
@@ -264,21 +310,21 @@ mod tests {
     #[test]
     fn splits_focused_pane_retains_siblings_and_collapses_closed_windows() {
         let mut t = Tree::default();
-        t.sync(&[1, 2], None, area(), 10);
+        t.sync(&[1, 2], &[], None, area(), 10);
         let first = t.rects(area(), 10);
-        t.sync(&[1, 2, 3], Some(2), area(), 10);
+        t.sync(&[1, 2, 3], &[], Some(2), area(), 10);
         let r = t.rects(area(), 10);
         assert_eq!(r[0], first[0]);
         assert_eq!(r.len(), 3);
         assert_eq!(r[1].1.x, r[2].1.x);
         assert!(r[2].1.y > r[1].1.y);
-        t.sync(&[1, 2], None, area(), 10);
+        t.sync(&[1, 2], &[], None, area(), 10);
         assert_eq!(t.rects(area(), 10), first);
     }
     #[test]
     fn flip_ratios_mouse_sizes_and_swaps_are_retained() {
         let mut t = Tree::default();
-        t.sync(&[1, 2], None, area(), 10);
+        t.sync(&[1, 2], &[], None, area(), 10);
         assert!(t.change(1, true, 0., area(), 10));
         let r = t.rects(area(), 10);
         assert_eq!(r[0].1.x, r[1].1.x);
@@ -302,11 +348,87 @@ mod tests {
             w: 600,
             h: 400,
         };
-        t.sync(&(1..=30).collect::<Vec<_>>(), None, small, 10);
+        t.sync(&(1..=30).collect::<Vec<_>>(), &[], None, small, 10);
         let r = t.rects(small, 10);
         assert!(r.len() < 30);
         for (_, r) in r {
             assert!(r.w >= 240 && r.h >= 140);
         }
+    }
+    /// Windows 1 and 2 side by side, with 3 opened while `focus` was in front.
+    fn three(focus: isize) -> Tree {
+        let mut t = Tree::default();
+        t.sync(&[1, 2], &[], None, area(), 10);
+        t.sync(&[1, 2, 3], &[], Some(focus), area(), 10);
+        t
+    }
+    #[test]
+    fn a_window_back_from_full_screen_gets_its_own_tile() {
+        for focus in [1, 2] {
+            for full in [1, 2, 3] {
+                let mut t = three(focus);
+                let before = t.rects(area(), 10);
+                let rest: Vec<_> = [1, 2, 3].into_iter().filter(|k| *k != full).collect();
+                t.sync(&rest, &[full], Some(full), area(), 10);
+                assert_eq!(t.rects(area(), 10).len(), 2, "the others fill the screen");
+                assert!(t.rects(area(), 10).iter().all(|(k, _)| *k != full));
+                // The order the windows are listed in does not matter.
+                t.sync(&[rest[0], rest[1], full], &[], Some(full), area(), 10);
+                assert_eq!(t.rects(area(), 10), before, "focus {focus}, full screen {full}");
+            }
+        }
+    }
+    #[test]
+    fn a_window_closed_while_full_screen_gives_up_its_place() {
+        let mut t = three(1);
+        t.sync(&[1, 2], &[3], None, area(), 10);
+        t.sync(&[1, 2], &[], None, area(), 10);
+        assert!(!t.holds_any([3]));
+        assert_eq!(t.rects(area(), 10).len(), 2);
+    }
+    #[test]
+    fn a_window_opened_beside_only_full_screen_ones_is_tiled() {
+        let mut t = Tree::default();
+        t.sync(&[1], &[], None, area(), 10);
+        t.sync(&[2], &[1], Some(1), area(), 10);
+        assert_eq!(t.rects(area(), 10).len(), 1);
+        t.sync(&[1, 2], &[], Some(1), area(), 10);
+        let r = t.rects(area(), 10);
+        assert_eq!((r[0].0, r[1].0), (1, 2));
+        assert!(r[0].1.x < r[1].1.x);
+    }
+    #[test]
+    fn a_return_that_no_longer_fits_moves_only_the_returning_window() {
+        // 840 wide holds three columns of 240 and no more.
+        let narrow = Rect { x: 0, y: 0, w: 840, h: 200 };
+        let wide = Rect { x: 0, y: 0, w: 1200, h: 200 };
+        let mut t = Tree::default();
+        t.sync(&[1, 2, 3, 4], &[], None, wide, 10);
+        assert_eq!(t.rects(wide, 10).len(), 4);
+        t.sync(&[1, 2, 3], &[4], None, narrow, 10);
+        let before = t.rects(narrow, 10);
+        assert_eq!(before.len(), 3);
+        t.sync(&[1, 2, 3, 4], &[], None, narrow, 10);
+        assert_eq!(t.rects(narrow, 10), before);
+    }
+    #[test]
+    fn resizing_and_flipping_beside_a_full_screen_window_change_the_split_on_screen() {
+        // 2 and 3 share the right half. With 3 full screen, 2 sits directly beside 1.
+        let mut t = three(2);
+        let before = t.rects(area(), 10);
+        t.sync(&[1, 2], &[3], None, area(), 10);
+        assert!(t.change(2, false, 0.1, area(), 10));
+        let mut r = t.rects(area(), 10);
+        assert!(r[0].1.w > before[0].1.w);
+        r[0].1.w += 30;
+        r[1].1.x += 30;
+        r[1].1.w -= 30;
+        t.adopt(&r);
+        assert_eq!(t.rects(area(), 10), r);
+        t.sync(&[1, 2, 3], &[], None, area(), 10);
+        let after = t.rects(area(), 10);
+        assert_eq!(after[0], r[0], "1 keeps its new width");
+        assert_eq!(after[1].1.h, before[1].1.h, "2 and 3 still share the height as before");
+        assert_eq!(after[1].1.x, after[2].1.x);
     }
 }
