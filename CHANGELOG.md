@@ -14,6 +14,13 @@
 - New: the `install-font` command installs a font (a file picker in shell mode,
   Windows Settings otherwise).
 - Fixed: holding a volume shortcut now repeats.
+- Added: **Appearance > PowerShell setup** installs PowerShell 7, starship,
+  zoxide, eza, fzf and bat with winget (no administrator needed) and adds
+  Omarchy's prompt and aliases to PowerShell 7 with one profile line that
+  Remove takes out. The themed Windows Terminal profile now starts PowerShell 7
+  when it is installed.
+- Fixed: a program started from Omarchy Overlay finds tools installed since the
+  overlay started; before, they were missing from its PATH until a restart.
 - Changed: window animations run in step with the screen's refresh, about twice as
   many frames as before, and Windows' compositor plays them with a live picture of
   each window, so a slow app no longer makes the move stutter and redraws only once.
