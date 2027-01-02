@@ -8,6 +8,9 @@ $shortcut = $null
 $marker = Join-Path $root 'launcher-marker.txt'
 $originalTaskbar = $null
 $configTouched = $false
+$layoutFile = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'OmarchyOverlay\workspace-layouts.json'
+$originalLayouts = if (Test-Path $layoutFile) { [IO.File]::ReadAllBytes($layoutFile) } else { $null }
+$layoutTouched = $false
 $configPath = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'OmarchyOverlay\config.json'
 $originalConfig = if (Test-Path $configPath) { [IO.File]::ReadAllText($configPath) } else { $null }
 $upgradeBackupPath=[IO.Path]::ChangeExtension($configPath,'pre-0.10.json')
@@ -204,6 +207,8 @@ function Scroll([int]$direction){
  for($g=1;$g -le 4;$g++){[void][GroupTest]::PostMessage($main,0x8049,[IntPtr]$direction,[IntPtr]$g)}
  Wait-Desktop 1200
 }
+function Tiled-As($expected){for($n=0;$n -lt 3;$n++){if(-not (Near (Bounds $windows[$n]) $expected[$n])){return $false}};$true}
+function Tiles{($windows|ForEach-Object{(Bounds $_)-join ','})-join ' / '}
 function Near($a,$b,[int]$slack=16){for($i=0;$i -lt 4;$i++){if([Math]::Abs($a[$i]-$b[$i]) -gt $slack){return $false}};$true}
 
 try {
@@ -213,6 +218,7 @@ try {
  $excluded=@(Get-Process | Where-Object {$_.SessionId -eq [Diagnostics.Process]::GetCurrentProcess().SessionId -and $_.ProcessName -ne 'powershell'} | ForEach-Object {$_.ProcessName+'.exe'} | Select-Object -Unique)
  $config=@{layout='dwindle';excluded_processes=$excluded;start_tiling=$false;rules=@(@{executable='powershell.exe';mode='ignore'},@{executable='powershell.exe';window_class='OmarchyOverlay.ResizeFixture';mode='tile'})}
  [IO.File]::WriteAllText($configPath,($config|ConvertTo-Json -Depth 8),[Text.UTF8Encoding]::new($false));$configTouched=$true
+ [IO.File]::WriteAllText($layoutFile,'{"entries":[]}');$layoutTouched=$true
  for($i=0;$i -lt 3;$i++){$windows+=,[ResizeTest]::Fixture($i)}
  Wait-Desktop 300;$originals=@{};foreach($h in $windows){$originals[$h.ToInt64()]=(Bounds $h)}
  $app=Start-Process "$root\OmarchyOverlay.exe" -PassThru
@@ -229,6 +235,31 @@ try {
  Check 'Tiling leaves a full-screen window alone' (Near (Bounds $w2) @($screen.Left,$screen.Top,$screen.Right,$screen.Bottom))
  Press 'full-screen'
  Check 'Full screen again puts the window back in its tile' (Near (Bounds $w2) $before[2]) ((Bounds $w2)-join ',')
+ # Whichever window goes full screen, the whole layout comes back, not only that window.
+ for($i=0;$i -lt 3;$i++){
+  [void][Desktop]::SetForegroundWindow($windows[$i]);Wait-Desktop 400
+  Press 'full-screen';Press 'full-screen'
+  Check "Full screen and back keeps every dwindle tile (window $i)" (Tiled-As $before) (Tiles)
+ }
+ [void][Desktop]::SetForegroundWindow($w0);Wait-Desktop 400
+ Press 'full-screen';Press 'workspace 2';Press 'workspace 1'
+ [void][Desktop]::SetForegroundWindow($w0);Wait-Desktop 400
+ Press 'full-screen'
+ Check 'A full-screen window keeps its tile across a workspace switch' (Tiled-As $before) (Tiles)
+ # The other layouts place windows by their order.
+ Press 'cycle-layout-back'
+ $grid=@($windows|ForEach-Object{,(Bounds $_)})
+ Check 'The layout key changes the tiles' (-not (Tiled-As $before)) (Tiles)
+ for($i=0;$i -lt 3;$i++){
+  [void][Desktop]::SetForegroundWindow($windows[$i]);Wait-Desktop 400
+  Press 'full-screen';Press 'full-screen'
+  Check "Full screen and back keeps every grid tile (window $i)" (Tiled-As $grid) (Tiles)
+ }
+ Press 'action cycle-layout'
+ # Dwindle starts a new tree here, so the checks below compare with these tiles.
+ $windows=@($windows|Sort-Object @{Expression={(Bounds $_)[0]}},@{Expression={(Bounds $_)[1]}})
+ $before=@($windows|ForEach-Object{,(Bounds $_)})
+ $w0,$w1,$w2=$windows
 
  [void][Desktop]::SetForegroundWindow($w0);Wait-Desktop 400
  Press 'toggle-group'
@@ -283,5 +314,6 @@ finally{
   if($null -ne $originalUpgradeBackup){[IO.File]::WriteAllBytes($upgradeBackupPath,$originalUpgradeBackup)}
   elseif(Test-Path $upgradeBackupPath){Remove-Item -LiteralPath $upgradeBackupPath}
  }
+ if($layoutTouched){if($null -ne $originalLayouts){[IO.File]::WriteAllBytes($layoutFile,$originalLayouts)}elseif(Test-Path $layoutFile){Remove-Item $layoutFile}}
  $results|ConvertTo-Json -Depth 5|Set-Content -Encoding UTF8 $resultFile
 }

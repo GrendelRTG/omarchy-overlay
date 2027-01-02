@@ -397,6 +397,8 @@ struct App {
     parked: HashMap<isize, workspaces::Parked>,
     /// Windows full-screen-toggle put over the whole monitor, and where each was before.
     full_screen: HashMap<isize, RECT>,
+    /// Tiled windows that are full screen for now: the desktop and the place in `order` each had.
+    away: HashMap<isize, (String, usize)>,
     /// Widths save-width recorded, for restore-width.
     widths: HashMap<isize, i32>,
     /// Omarchy's window groups (Super+G): one tile, one window shown at a time.
@@ -1713,6 +1715,7 @@ pub fn run() {
             workspace: 0,
             parked: HashMap::new(),
             full_screen: HashMap::new(),
+            away: HashMap::new(),
             widths: HashMap::new(),
             groups: Vec::new(),
             groupbar_rects: HashMap::new(),
@@ -2870,6 +2873,7 @@ impl App {
         }
         self.forget_workspaces();
         self.order.clear();
+        self.away.clear();
         self.floating.clear();
         self.float_placed.clear();
         self.pseudo.clear();
@@ -3001,12 +3005,28 @@ impl App {
         self.float_placed.retain(|&key| IsWindow(key as HWND) != 0);
         self.pseudo.retain(|&key| IsWindow(key as HWND) != 0);
         self.maximized.retain(|&key| IsWindow(key as HWND) != 0);
+        // A full-screen window is not tiled, but it gets its own place back when it returns.
+        for (index, &key) in self.order.iter().enumerate() {
+            if !found.contains(&key) && covers_monitor(key as HWND) {
+                self.away.insert(key, (self.layout_desktop.clone(), index));
+            }
+        }
         self.order
             .retain(|key| found.contains(key) && !self.floating.contains(key));
+        // Kept until the window is back, also while it is minimized or on another workspace.
+        self.away.retain(|&key, _| {
+            IsWindow(key as HWND) != 0
+                && !self.floating.contains(&key)
+                && !self.order.contains(&key)
+        });
         // Reverse z-order makes existing windows enter in a stable, bottom-to-top order.
         for &key in found.iter().rev() {
             if !self.order.contains(&key) && !self.floating.contains(&key) {
-                self.order.push(key);
+                let index = match self.away.remove(&key) {
+                    Some((desktop, index)) if desktop == self.layout_desktop => index,
+                    _ => self.order.len(),
+                };
+                self.order.insert(index.min(self.order.len()), key);
             }
         }
         let signature: Vec<_> = self
@@ -3060,7 +3080,9 @@ impl App {
             .map(|(_, monitor, _)| *monitor)
             .collect();
         self.tiled.retain(|monitor, _| monitors.contains(monitor));
-        self.dwindle.retain(|monitor, _| monitors.contains(monitor));
+        self.dwindle.retain(|monitor, tree| {
+            monitors.contains(monitor) || tree.holds_any(self.away.keys().copied())
+        });
         for monitor in monitors {
             let group: Vec<_> = self
                 .signature
@@ -3088,7 +3110,8 @@ impl App {
                 let gap = self.config.gap;
                 let keys = group.iter().map(|(key, _, _)| *key).collect::<Vec<_>>();
                 let tree = self.dwindle.entry(monitor).or_default();
-                tree.sync(&keys, self.last_tiled_focus, *area, gap);
+                let held = self.away.keys().copied().collect::<Vec<_>>();
+                tree.sync(&keys, &held, self.last_tiled_focus, *area, gap);
                 let mut placements = tree.rects(*area, gap);
                 if placements.len() == 1 && self.config.single_window_square {
                     placements[0].1 = layout::square(*area);
@@ -4282,17 +4305,23 @@ unsafe fn basic_eligible(hwnd: HWND) -> bool {
     if r.right - r.left < 200 || r.bottom - r.top < 120 {
         return false;
     }
-    let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    // Borderless full-screen games and video must keep their own geometry.
+    !covers_monitor(hwnd)
+}
+/// A window on screen that is full screen: it covers its monitor without being maximized.
+unsafe fn covers_monitor(hwnd: HWND) -> bool {
+    let mut r: RECT = zeroed();
     let mut info: MONITORINFO = zeroed();
     info.cbSize = size_of::<MONITORINFO>() as u32;
-    GetMonitorInfoW(monitor, &mut info);
-    // Borderless full-screen games and video must keep their own geometry.
-    let fullscreen = r.left <= info.rcMonitor.left
+    IsWindowVisible(hwnd) != 0
+        && IsIconic(hwnd) == 0
+        && IsZoomed(hwnd) == 0
+        && GetWindowRect(hwnd, &mut r) != 0
+        && GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info) != 0
+        && r.left <= info.rcMonitor.left
         && r.top <= info.rcMonitor.top
         && r.right >= info.rcMonitor.right
         && r.bottom >= info.rcMonitor.bottom
-        && IsZoomed(hwnd) == 0;
-    !fullscreen
 }
 unsafe fn process_path(hwnd: HWND) -> Option<PathBuf> {
     let mut pid = 0;
