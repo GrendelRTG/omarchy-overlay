@@ -16,6 +16,8 @@ pub(super) struct Engine {
     path: PathBuf,
     originals: HashMap<usize, Original>,
     manual: HashMap<usize, u32>,
+    /// Windows faded out while a stand-in plays their move; the inactive rule leaves them be.
+    hidden: HashSet<usize>,
     disabled: bool,
 }
 impl Original {
@@ -61,6 +63,7 @@ impl Engine {
             path,
             originals: HashMap::new(),
             manual: HashMap::new(),
+            hidden: HashSet::new(),
             disabled: false,
         };
         if engine.path.exists() {
@@ -94,7 +97,12 @@ impl Engine {
             return Ok(());
         }
         let records: Vec<_> = self.originals.values().collect();
-        write_json_atomic(&self.path, &records)
+        // No fsync (about 10 ms each, per window moved): the record only matters while
+        // these windows exist, and a power loss ends them anyway. The rename stays atomic.
+        let data = serde_json::to_vec(&records).map_err(|e| e.to_string())?;
+        let temporary = self.path.with_extension("tmp");
+        fs::write(&temporary, data).map_err(|e| e.to_string())?;
+        fs::rename(&temporary, &self.path).map_err(|e| e.to_string())
     }
     unsafe fn capture(&mut self, hwnd: HWND) -> Result<(), String> {
         if self.disabled {
@@ -141,6 +149,12 @@ impl Engine {
         Ok(())
     }
     unsafe fn apply(&mut self, hwnd: HWND, percent: u8) -> Result<(), String> {
+        self.set_alpha(
+            hwnd,
+            ((u16::from(percent.clamp(50, 100)) * 255 + 50) / 100) as u8,
+        )
+    }
+    unsafe fn set_alpha(&mut self, hwnd: HWND, alpha: u8) -> Result<(), String> {
         let previously_tracked = self
             .originals
             .get(&(hwnd as usize))
@@ -158,7 +172,6 @@ impl Engine {
             }
         }
         let original = &self.originals[&(hwnd as usize)];
-        let alpha = ((u16::from(percent.clamp(50, 100)) * 255 + 50) / 100) as u8;
         if SetLayeredWindowAttributes(hwnd, original.color, alpha, original.flags | LWA_ALPHA) == 0
         {
             if !previously_tracked {
@@ -180,6 +193,36 @@ impl Engine {
         self.manual
             .insert(hwnd as usize, self.originals[&(hwnd as usize)].pid);
         Ok(())
+    }
+    /// Makes a window fully see-through, recorded like any opacity change so a crash
+    /// still restores it. Returns the alpha to put back when the window was already faded.
+    pub(super) unsafe fn hide(&mut self, hwnd: HWND) -> Result<Option<u8>, String> {
+        let previous = self
+            .originals
+            .get(&(hwnd as usize))
+            .filter(|o| o.matches())
+            .map(|_| {
+                let mut alpha = 255;
+                GetLayeredWindowAttributes(hwnd, null_mut(), &mut alpha, null_mut());
+                alpha
+            });
+        self.set_alpha(hwnd, 0)?;
+        self.hidden.insert(hwnd as usize);
+        Ok(previous)
+    }
+    pub(super) unsafe fn reveal(&mut self, hwnd: HWND, previous: Option<u8>) {
+        self.hidden.remove(&(hwnd as usize));
+        if previous.is_some_and(|alpha| self.set_alpha(hwnd, alpha).is_ok()) {
+            return;
+        }
+        // clear() also forgets a "keep opaque" choice; that choice is not ours to drop.
+        let manual = self.manual.remove(&(hwnd as usize));
+        if let Err(error) = self.clear(hwnd) {
+            log(&error);
+        }
+        if let Some(pid) = manual {
+            self.manual.insert(hwnd as usize, pid);
+        }
     }
     pub(super) unsafe fn percent(&self, hwnd: HWND) -> u8 {
         let mut alpha = 255;
@@ -263,7 +306,8 @@ impl Engine {
             IsWindow(*key as HWND) != 0 && pid == *original_pid
         });
         for &hwnd in windows {
-            if self.manual.contains_key(&(hwnd as usize)) {
+            if self.manual.contains_key(&(hwnd as usize)) || self.hidden.contains(&(hwnd as usize))
+            {
                 continue;
             }
             let (active, inactive) = policy(hwnd);
@@ -292,7 +336,11 @@ impl Engine {
         let release: Vec<_> = self
             .originals
             .keys()
-            .filter(|key| !self.manual.contains_key(key) && !windows.contains(&(**key as HWND)))
+            .filter(|key| {
+                !self.manual.contains_key(key)
+                    && !self.hidden.contains(key)
+                    && !windows.contains(&(**key as HWND))
+            })
             .copied()
             .collect();
         for key in release {
